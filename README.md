@@ -1,13 +1,15 @@
-# search-choose-photos-for-family
+# Family Photo Picker
 
-A planned Python desktop app that helps you pick the best photos to share with your mom and family. Choose a folder, let the app suggest a shortlist, and review every choice before copying your final selection to a new folder.
+Family Photo Picker is a Python desktop app for choosing photos to share with your family. It scans a local folder, suggests a shortlist and lets you review every choice before copying your selection.
+
+Run `python app.py` in your project environment. On Windows with the existing virtual environment, run `.\.venv\Scripts\python.exe app.py`. The interface uses Tkinter and Pillow. Choose **Try sample gallery** to practice with nine bundled photos and example picks. **Exit sample** returns to the welcome screen.
 
 ## How it works
 
-1. **Choose a folder.** Select the folder that contains your photos. Turn on **Include subfolders** if your photos are organized into albums.
-2. **Scan photos.** The app looks for clear, well-exposed photos and groups duplicates or near-duplicates. It suggests the strongest photo from each group and leaves likely screenshots and potentially inappropriate images out of the shortlist by default.
-3. **Review the results.** Scans open in **All Photos**. Scroll with the mouse wheel, trackpad, or scrollbar. Green **Selected** cards include automatic picks and photos you add. Amber **Needs Review** cards need a decision. Red **Excluded** cards stay out of the export. Click a filter to see only those photos or a thumbnail to see a larger preview and the original scan result.
-4. **Export your selection.** Check the **Selected** tab, choose where to save the new folder, and click **Copy Selected Photos**. When the copy finishes, click **Open Output Folder** to see the exported photos.
+1. **Choose a folder.** Turn on **Include subfolders** if your photos are organized into albums. Set **Max suggestions** to limit the initial shortlist.
+2. **Start scan.** The app looks for clear, well-exposed photos and groups near-duplicates. It suggests the strongest photo from each group and leaves likely screenshots and potentially inappropriate images out of the shortlist. Cancelling leaves the last completed selection in place.
+3. **Review the results.** Scans open in **All photos**. Blue checkmarks include automatic picks and photos you add. Amber **Needs review** labels mark photos that need a decision. Red **Excluded** labels mark photos that stay out of the export. Click a thumbnail to see the entire photo and its original scan result.
+4. **Copy your selection.** Check the **Selected** tab, click **Copy selected**, choose a destination and confirm the count. The export includes all selected photos, even those hidden by search or a filter. Click **Open folder** to see your copies.
 
 ## What makes a good suggestion
 
@@ -19,15 +21,16 @@ Screenshots and potentially inappropriate images get a visible exclusion reason.
 
 | Control | What it does |
 | --- | --- |
-| **Choose Folder** | Pick the source folder. |
-| **Scan Photos / Cancel Scan** | Start or stop scanning and see progress. |
-| **Preview** | Open a larger image and see its filename and selection reason. |
-| **Select / Remove** | Add a photo to Selected or move it to Excluded. |
-| **Exclude** | Finish reviewing a photo without adding it to Selected. |
-| **Exclude People** | Pick faces in the current selection and review matches before removing photos. |
-| **Undo** | Reverse the last selection change. |
-| **Copy Selected Photos** | Confirm the count and copy the selected originals into a new folder. |
-| **Open Output Folder** | Open the exported collection in your file manager. |
+| **Choose folder** or Ctrl+O | Pick a new source folder. **Rescan** lets you change settings for the current one. |
+| **Search photos** or Ctrl+F | Filter by filename or detected subject. Press Esc in the search field to clear it. |
+| **Grid icon** | Switch between large and compact thumbnails. |
+| **Arrow keys** | Move between photos in the focused grid or preview. |
+| **Enter** or click a thumbnail | Open a full preview. Press Esc to return to the grid. |
+| **+** or blue checkmark | Select or remove a photo. Space toggles the focused photo. |
+| **×** or X in the grid | Exclude a photo that needs review. |
+| **Exclude people** | Pick faces in the current selection and review matches before removing photos. |
+| **Undo** or Ctrl+Z | Reverse the last selection change in the gallery. |
+| **How it works** or F1 | Read the selection criteria and review tips. |
 
 ## Privacy and file handling
 
@@ -43,3 +46,7 @@ After scanning, click **Exclude People**. Select one or more faces, then click *
 Check **Selected** before copying. The app can miss faces, split one person into several groups or group different people together. It looks at who appears in the pictures and cannot identify who sent them. This is a one-time change to the current selection. You can manually add photos back. A rescan starts fresh.
 
 Face matching runs locally. The app keeps face comparisons in memory and does not save a face database. On a fresh checkout, install OpenCV with NumPy and run `python setup_faces.py` once to download the YuNet and SFace models from OpenCV Zoo. No photos are sent during setup.
+
+## Interface tests
+
+Run `python -m unittest -v test_gallery` in a desktop session with Tk available. These tests use sample images and temporary directories. They exercise scan settings, scrolling, filters, preview, face review, undo, cancellation and copying without opening a personal photo library.

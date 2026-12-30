@@ -9,27 +9,27 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import font
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from statistics import median
-from tkinter import filedialog, messagebox, ttk
+from tempfile import TemporaryDirectory
+from tkinter import filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 
-from PIL import Image, ImageFilter, ImageOps, ImageStat, ImageTk
+from PIL import Image, ImageFilter, ImageOps, ImageStat
 
+from controls import Progress, dialog_for, scan_settings
 from family_relevance import load_relevance
+from library import Library
 from people import find_people, review_people
+from preview import show_preview
+from theme import BLUE, INK, LINE, MUTED, WHITE, Button, icon, ui_font
+from welcome import SAMPLES, Welcome, samples
 
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
-CARD_COLORS = {
-    "Selected": ("#137052", "#DCF5E9"),
-    "Needs Review": ("#884900", "#FFF0CE"),
-    "Excluded": ("#9D3644", "#FCE5E8"),
-}
 SCREENSHOT_NAME = re.compile(r"screenshot|screen[\s_-]*(?:shot|capture)", re.I)
 SENSITIVE_LABELS = {
     "FEMALE_BREAST_EXPOSED",
@@ -271,18 +271,6 @@ def export_photos(parent: Path, paths: list[Path], events):
     return folder, copied, errors
 
 
-@dataclass
-class PhotoCard:
-    item: int
-    frame: tk.Frame
-    photo: Photo
-    preview: ttk.Button
-    badge: tk.Label
-    toggle: ttk.Button
-    exclude: ttk.Button
-    reason: ttk.Label
-
-
 class Gallery:
     def __init__(self, window: tk.Tk):
         self.window = window
@@ -293,11 +281,10 @@ class Gallery:
         self.review: set[Path] = set()
         self.history: list[tuple[set[Path], str]] = []
         self.visible = []
-        self.cards: dict[int, PhotoCard] = {}
-        self.thumbnail_worker = ThreadPoolExecutor(max_workers=1)
-        self.pending = None
-        self.columns = 1
-        self.row_height = 205 + 6 * font.nametofont("TkDefaultFont").metrics("linespace")
+        self.demo = False
+        self.sample_dir = None
+        self.progress = None
+        self.scanning = None
 
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.events = queue.SimpleQueue()
@@ -306,95 +293,138 @@ class Gallery:
         self.job_kind = ""
         self.closing = False
 
-        self.source_text = tk.StringVar(value="Choose a photo folder to get started.")
-        self.status = tk.StringVar(value="Ready")
-        self.filters = {}
+        self.status = tk.StringVar(value="")
         self.view = tk.StringVar(value="All Photos")
         self.recursive = tk.BooleanVar(value=True)
         self.limit = tk.StringVar(value="50")
+        self.search = tk.StringVar(value="")
 
         window.title("Family Photo Picker")
-        window.geometry("960x680")
-        window.minsize(890, 640)
+        window.configure(bg=WHITE)
+        width = min(1220, window.winfo_screenwidth()-60)
+        height = min(800, window.winfo_screenheight()-100)
+        window.geometry(f"{width}x{height}")
+        window.minsize(820, 540)
         window.protocol("WM_DELETE_WINDOW", self.close)
 
-        shell = ttk.Frame(window, padding=16)
-        shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell)
-        header.pack(fill="x", pady=(0, 10))
-        ttk.Label(header, text="Family Photo Picker", font=("TkDefaultFont", 20, "bold")).pack(side="left")
-        ttk.Button(header, text="How photos are picked", command=self.show_criteria).pack(side="right")
+        header = tk.Frame(window, bg=WHITE, padx=32, pady=17)
+        header.pack(fill="x")
+        self.logo = icon("logo", 35, BLUE)
+        window.iconphoto(True, self.logo)
+        tk.Label(header, text="  Family Photo Picker", image=self.logo, compound="left",
+                 font=ui_font(20, True), bg=WHITE, fg=INK, padx=0).pack(side="left")
+        self.choose_button = Button(header, "Choose folder", self.choose, icon="folder")
+        self.settings_button = Button(header, "Scan settings", self.settings, icon="settings", kind="secondary")
+        self.settings_button.pack(side="right")
+        self.help_button = Button(header, "How it works", self.show_criteria, icon="help", kind="ghost")
+        self.help_button.pack(side="right", padx=12)
+        tk.Frame(window, bg=LINE, height=1).pack(fill="x")
+        self.welcome = Welcome(window, self.choose, self.show_samples)
+        self.welcome.pack(fill="both", expand=True)
+        self.library = Library(window, self)
+        self.search.trace_add("write", lambda *_: self.reset_view())
+        self.status.trace_add("write", self.status_changed)
+        window.bind("<Control-o>", lambda e: self.choose())
+        window.bind("<Control-z>", lambda e: self.undo())
+        window.bind("<Control-f>", lambda e: self.focus_search())
+        window.bind("<F1>", lambda e: self.show_criteria())
+        self.poll_timer = window.after(100, self.poll)
 
-        controls = ttk.Frame(shell)
-        controls.pack(fill="x")
-        self.choose_button = self.button(controls, "Choose Folder", self.choose)
-        ttk.Checkbutton(controls, text="Include subfolders", variable=self.recursive).pack(
-            side="left", padx=8
-        )
-        ttk.Label(controls, text="Max suggestions").pack(side="left")
-        ttk.Spinbox(controls, from_=1, to=10000, width=6, textvariable=self.limit).pack(
-            side="left", padx=6
-        )
-        self.scan_button = self.button(controls, "Scan Photos", self.start_scan)
-        self.cancel_button = self.button(controls, "Cancel Scan", self.cancel_scan)
-        ttk.Label(shell, textvariable=self.source_text).pack(anchor="w", pady=(8, 12))
+    def focus_search(self):
+        if self.library.winfo_ismapped() and self.job is None:
+            self.library.field.focus_set()
+            self.library.field.select_range(0, "end")
 
-        filters = ttk.Frame(shell)
-        filters.pack(fill="x")
-        ttk.Style(window).configure("Gallery.Toolbutton", padding=(12, 6))
-        for label in ("All Photos", *CARD_COLORS):
-            self.filters[label] = ttk.Radiobutton(
-                filters, text=label, value=label, variable=self.view,
-                command=self.reset_view, style="Gallery.Toolbutton",
-            )
-            self.filters[label].pack(side="left", padx=(0, 6))
+    def status_changed(self, *_):
+        if self.progress:
+            self.progress.update(self.status.get())
+        elif not self.job:
+            self.library.feedback(self.status.get())
 
-        gallery = ttk.Frame(shell)
-        gallery.pack(fill="both", expand=True, pady=10)
-        self.canvas = tk.Canvas(gallery, highlightthickness=0, takefocus=True)
-        self.scrollbar = ttk.Scrollbar(gallery, command=self.canvas.yview)
-        self.scrollbar.pack(side="right", fill="y")
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.configure(yscrollcommand=self.on_scroll)
-        self.canvas.bind("<Configure>", self.layout)
-        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            window.bind(event, self.wheel)
-        self.canvas.bind("<Home>", lambda e: self.canvas.yview_moveto(0))
-        self.canvas.bind("<End>", lambda e: self.canvas.yview_moveto(1))
-        self.canvas.bind("<Prior>", lambda e: self.canvas.yview_scroll(-1, "pages"))
-        self.canvas.bind("<Next>", lambda e: self.canvas.yview_scroll(1, "pages"))
+    def settings(self):
+        if self.job is None:
+            scan_settings(self, None)
 
-        actions = ttk.Frame(shell)
-        actions.pack(fill="x")
-        self.undo_button = self.button(actions, "Undo", self.undo)
-        self.people_button = self.button(actions, "Exclude People", self.start_people)
-        self.copy_button = self.button(actions, "Copy Selected Photos", self.start_export)
-        self.open_button = self.button(actions, "Open Output Folder", self.open_output)
-        ttk.Label(shell, textvariable=self.status, wraplength=860).pack(
-            anchor="w", pady=(10, 0)
-        )
+    def rescan(self):
+        if self.source and not self.demo and self.job is None:
+            scan_settings(self, self.source)
 
-        self.render()
-        window.after(100, self.poll)
+    def show_samples(self):
+        if self.job is not None:
+            return
+        try:
+            if self.sample_dir is None:
+                self.sample_dir = TemporaryDirectory(prefix="photo-picker-demo-")
+            folder = Path(self.sample_dir.name)
+            photos = []
+            for index, name in enumerate(SAMPLES):
+                path = folder / f"{name}.png"
+                if not path.exists():
+                    samples()[index].save(path)
+                chosen = index in (3, 4, 8)
+                review = index in (0, 5, 6)
+                reason = "Sample pick. Try removing it and choosing another." if chosen else (
+                    "Sample for review. Select it or exclude it." if review else
+                    "Sample exclusion. You can still add it.")
+                aspect = (.86, 1.43, 1.08, .95, .8, .97, 1.45, .8, 1.2)[index]
+                photos.append(Photo(path, reason=reason, aspect=aspect, suggested=chosen, needs_review=review))
+        except OSError as error:
+            messagebox.showerror("Could not open samples", str(error))
+            return
+        self.show_results(photos, None, "These are example picks. Choose a folder to scan your own photos.")
 
-    @staticmethod
-    def button(parent, text, command):
-        button = ttk.Button(parent, text=text, command=command)
-        button.pack(side="left", padx=(0, 5))
-        return button
+    def leave_samples(self):
+        if not self.demo or self.job is not None:
+            return
+        self.library.pack_forget()
+        self.choose_button.pack_forget()
+        self.settings_button.pack(side="right", before=self.help_button)
+        self.welcome.pack(fill="both", expand=True)
+        self.demo = False
+        self.photos.clear()
+        self.history.clear()
+        self.selected.clear()
+        self.review.clear()
+        self.output = None
+        self.status.set("")
+        self.view.set("All Photos")
+        self.search.set("")
+        self.welcome.choose.focus_set()
+
+    def show_results(self, photos, source, message):
+        self.photos, self.source = photos, source
+        self.demo = source is None
+        self.output = None
+        self.selected = {photo.path for photo in photos if photo.suggested}
+        self.review = {photo.path for photo in photos if photo.needs_review}
+        self.history.clear()
+        self.library.grid_view.clear_cache()
+        self.view.set("All Photos")
+        self.status.set(message or "")
+        self.welcome.pack_forget()
+        self.settings_button.pack_forget()
+        self.choose_button.pack(side="right", before=self.help_button)
+        self.library.pack(fill="both", expand=True)
+        if self.search.get():
+            self.search.set("")
+        else:
+            self.reset_view()
 
     def show_criteria(self):
-        dialog = tk.Toplevel(self.window)
-        dialog.title("How photos are picked")
-        dialog.transient(self.window)
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        close = ttk.Button(dialog, text="Close", command=dialog.destroy)
-        close.pack(side="bottom", anchor="e", padx=16, pady=(0, 12))
-        guide = ScrolledText(dialog, wrap="word", width=62, height=22, relief="flat",
-                             font="TkDefaultFont", padx=16, pady=10)
-        guide.pack(fill="both", expand=True, padx=12, pady=12)
-        guide.tag_configure("heading", font="TkHeadingFont", spacing1=10, spacing3=3)
+        dialog = dialog_for(self.window, "How it works", 620, min(612, self.window.winfo_screenheight()-100))
+        tk.Label(dialog, text="How it works", bg=WHITE, fg=INK, font=ui_font(26, True)).pack(
+            anchor="w", padx=26, pady=(20, 6))
+        close = Button(dialog, "Got it", dialog.destroy, kind="primary")
+        close.pack(side="bottom", anchor="e", padx=26, pady=(4, 18))
+        guide = ScrolledText(dialog, wrap="word", relief="flat", bg=WHITE, fg=MUTED,
+                             font=ui_font(15), padx=12, pady=4, spacing2=3)
+        guide.pack(fill="both", expand=True, padx=14, pady=6)
+        guide.tag_configure("heading", font=ui_font(17, True), foreground=INK, spacing1=12, spacing3=4)
+
         sections = (
+            ("Start with a folder",
+             "Choose a folder, set the maximum number of suggestions and start your scan. "
+             "Your photos are checked on this device. Copy selected saves full-resolution copies in a new folder."),
             ("What gets suggested?",
              "The app looks for people, gatherings, pets, outings and special occasions. "
              "It usually skips documents, products and everyday objects. If the subject "
@@ -414,6 +444,10 @@ class Gallery:
              "Choose Exclude People to check faces in Selected. Pick faces, then review "
              "matching photos, including group shots. This checks who appears in the "
              "photo. It cannot tell who sent it. Undo restores the whole batch."),
+            ("Review photos faster",
+             "Click a photo for a larger preview and its scan result. Use the arrow keys to browse, "
+             "Space to change the selection and Esc to close. In the grid, press X to exclude a photo "
+             "that needs review. Ctrl+F searches and Ctrl+Z undoes your last decision."),
             ("You make the final choice",
              "Selected includes automatic picks and photos you add. In Needs Review, "
              "choose Select or Exclude for each photo. You can restore readable photos "
@@ -427,55 +461,41 @@ class Gallery:
         close.focus_set()
 
     def choose(self):
+        if self.job is not None:
+            return
         path = filedialog.askdirectory(title="Choose your photo folder", mustexist=True)
-        if path and Path(path) != self.source:
-            self.source = Path(path)
-            self.source_text.set(path)
-            self.photos.clear()
-            self.selected.clear()
-            self.review.clear()
-            self.history.clear()
-            self.status.set("Ready to scan.")
-            self.view.set("All Photos")
-            self.reset_view()
+        if path:
+            scan_settings(self, Path(path))
 
-    def start_scan(self):
-        if self.source is None or self.job is not None:
+    def start_scan(self, source=None):
+        source = source or self.source
+        if source is None or self.job is not None:
             return
-        try:
-            limit = int(self.limit.get())
-            if not 1 <= limit <= 10000:
-                raise ValueError
-        except ValueError:
-            messagebox.showwarning("Max suggestions", "Enter a number from 1 to 10,000.")
-            return
-
         if self.history and not messagebox.askyesno(
-            "Rescan folder?", "A completed rescan will replace your manual selection."
+            "Replace current selection?", "A completed scan will replace your manual selection."
         ):
             return
+        self.scanning = source
+        self.start_job("scan", "Finding photos…", scan, source, self.recursive.get(),
+                       int(self.limit.get()), self.cancel)
+
+    def start_job(self, kind, message, work, *args):
         self.cancel.clear()
-        self.status.set("Finding photos…")
-        self.job_kind = "scan"
-        self.job = self.executor.submit(
-            scan, self.source, self.recursive.get(), limit, self.cancel, self.events
-        )
-        self.render()
+        self.events = queue.SimpleQueue()
+        self.job_kind = kind
+        self.job = self.executor.submit(work, *args, self.events)
+        self.status.set(message)
+        self.progress = Progress(self)
 
     def cancel_scan(self):
         self.cancel.set()
-        self.status.set("Cancelling scan…")
-        self.cancel_button.state(["disabled"])
+        self.status.set("Cancelling…")
 
     def start_people(self):
         if self.job is not None or not self.selected:
             return
-        self.cancel.clear()
-        self.status.set("Looking for faces in selected photos…")
-        self.job_kind = "people"
         paths = [photo.path for photo in self.photos if photo.path in self.selected]
-        self.job = self.executor.submit(find_people, paths, self.cancel, self.events)
-        self.render()
+        self.start_job("people", "Looking for faces in selected photos…", find_people, paths, self.cancel)
 
     def exclude_people(self, paths):
         removed = self.selected.intersection(paths)
@@ -498,10 +518,7 @@ class Gallery:
         ):
             return
         paths = [photo.path for photo in self.photos if photo.path in self.selected]
-        self.status.set("Preparing export…")
-        self.job_kind = "export"
-        self.job = self.executor.submit(export_photos, Path(parent), paths, self.events)
-        self.render()
+        self.start_job("export", "Preparing export…", export_photos, Path(parent), paths)
 
     def open_output(self):
         if self.output is None:
@@ -522,55 +539,48 @@ class Gallery:
                 latest = self.events.get_nowait()
             except queue.Empty:
                 break
-        if latest and not self.cancel.is_set():
+        if latest and self.job is not None and not self.cancel.is_set():
             self.status.set(latest)
 
         if self.job is not None and self.job.done():
             job, self.job = self.job, None
+            self.progress.close()
+            self.progress = None
+            cancelled = self.cancel.is_set()
+            self.cancel.clear()
             try:
                 result = job.result()
-                if self.job_kind == "people":
+                if cancelled:
+                    self.status.set("Cancelled. Your selection is unchanged.")
+                elif self.job_kind == "people":
                     groups, previews, skipped = result
-                    if self.cancel.is_set():
-                        self.status.set("Face search cancelled. Selection unchanged.")
-                    elif groups:
-                        self.status.set("Face search complete. Review Selected before copying.")
+                    if groups:
+                        self.status.set("Face search complete. Review your selection before copying.")
                         review_people(self.window, groups, previews, skipped, self.exclude_people)
                     else:
                         self.status.set(f"No faces found. {skipped} photos could not be checked. Selection unchanged.")
-                    self.cancel.clear()
                 elif self.job_kind == "scan":
-                    if self.cancel.is_set():
-                        self.status.set("Scan cancelled.")
-                    else:
-                        self.photos, warning = result
-                        self.selected = {photo.path for photo in self.photos if photo.suggested}
-                        self.review = {photo.path for photo in self.photos if photo.needs_review}
-                        self.history.clear()
-                        self.view.set("All Photos")
-                        self.canvas.yview_moveto(0)
-                        summary = f"Found {len(self.photos):,} photos."
-                        self.status.set(f"{summary} {warning}" if warning else summary)
-                    self.cancel.clear()
+                    photos, warning = result
+                    self.show_results(photos, self.scanning, warning)
                 else:
                     self.output, copied, errors = result
                     self.status.set(f"Copied {copied:,} photos to {self.output}")
                     if errors:
                         self.show_errors(errors)
             except Exception as error:
-                self.cancel.clear()
                 self.status.set("The operation failed.")
                 messagebox.showerror("Operation failed", str(error))
-            self.render()
 
         if not self.closing:
-            self.window.after(100, self.poll)
+            self.poll_timer = self.window.after(100, self.poll)
 
     def show_errors(self, errors):
-        dialog = tk.Toplevel(self.window)
-        dialog.title("Export issues")
-        text = tk.Text(dialog, wrap="word", width=85, height=14)
-        text.pack(fill="both", expand=True, padx=12, pady=12)
+        dialog = dialog_for(self.window, "Export issues", 660, 440)
+        tk.Label(dialog, text="Some photos couldn’t be copied", bg=WHITE, fg=INK,
+                 font=ui_font(22, True)).pack(anchor="w", padx=24, pady=20)
+        text = ScrolledText(dialog, wrap="word", bg=WHITE, fg=MUTED, bd=0, font=ui_font(14))
+        text.pack(fill="both", expand=True, padx=24, pady=12)
+
         text.insert("1.0", "\n\n".join(errors))
         text.configure(state="disabled")
 
@@ -607,218 +617,33 @@ class Gallery:
         self.render()
 
     def reset_view(self):
-        self.canvas.yview_moveto(0)
-        self.render()
-
-    def wheel(self, event):
-        widget = self.window.winfo_containing(event.x_root, event.y_root)
-        if widget == self.scrollbar:
-            return
-        while widget and widget != self.canvas.master:
-            widget = widget.master
-        if not widget:
-            return
-        if event.num in (4, 5):
-            pixels = -80 if event.num == 4 else 80
-        else:
-            pixels = -event.delta * (4 if sys.platform == "darwin" else 0.75)
-        height = max(1, self.rows * self.row_height)
-        self.canvas.yview_moveto((self.canvas.canvasy(0) + pixels) / height)
-
-    @staticmethod
-    def preview_image(path, size):
-        try:
-            with Image.open(path) as source:
-                image = ImageOps.exif_transpose(source)
-                image.thumbnail(size, Image.Resampling.LANCZOS)
-                return image.convert("RGB")
-        except (OSError, ValueError, Image.DecompressionBombError):
-            return None
+        self.render(reset=True)
 
     def preview(self, photo):
-        dialog = tk.Toplevel(self.window)
-        dialog.title(photo.path.name)
-        max_width = min(900, self.window.winfo_screenwidth() - 120)
-        max_height = min(650, self.window.winfo_screenheight() - 220)
-        image = self.preview_image(photo.path, (max_width, max_height))
-        if image is not None:
-            image = ImageTk.PhotoImage(image, master=dialog)
-            label = ttk.Label(dialog, image=image)
-            label.image = image
-        else:
-            label = ttk.Label(dialog, text="Preview unavailable.")
-        label.pack(padx=12, pady=12)
-        ttk.Label(dialog, text=photo.path.name, wraplength=700).pack(padx=12)
-        ttk.Label(dialog, text=f"Scan result: {photo.reason}", wraplength=700).pack(padx=12, pady=(4, 12))
+        if self.job is None:
+            show_preview(self, photo)
 
-    def render(self):
-        busy = self.job is not None
-        counts = {
-            "All Photos": len(self.photos),
-            "Selected": len(self.selected),
-            "Needs Review": len(self.review),
-            "Excluded": len(self.photos) - len(self.selected) - len(self.review),
-        }
-        for label, button in self.filters.items():
-            button.configure(text=f"{label}  ({counts[label]:,})")
+    def render(self, reset=False):
         view = self.view.get()
-        self.visible = self.photos if view == "All Photos" else [
-            photo for photo in self.photos if self.photo_state(photo) == view
+        query = self.search.get().strip().casefold()
+        self.visible = [
+            photo for photo in self.photos
+            if (view == "All Photos" or self.photo_state(photo) == view)
+            and (not query or query in photo.path.name.casefold() or query in photo.subject.casefold())
         ]
-        self.layout()
-        self.draw_cards(refresh=True)
-
-        self.cancel_button.configure(text="Cancel Search" if busy and self.job_kind == "people" else "Cancel Scan")
-        for button, enabled in (
-            (self.choose_button, not busy),
-            (self.scan_button, self.source is not None and not busy),
-            (self.cancel_button, busy and self.job_kind in ("scan", "people") and not self.cancel.is_set()),
-            (self.people_button, bool(self.selected) and not busy),
-            (self.undo_button, bool(self.history) and not busy),
-            (self.copy_button, bool(self.selected) and not busy),
-            (self.open_button, self.output is not None),
-        ):
-            button.state(["!disabled"] if enabled else ["disabled"])
-
-    def layout(self, event=None):
-        width = self.canvas.winfo_width()
-        first = int(self.canvas.canvasy(0) // self.row_height) * self.columns
-        columns = max(1, width // 208)
-        self.rows = (len(self.visible) + columns - 1) // columns
-        self.canvas.configure(scrollregion=(0, 0, width, self.rows * self.row_height))
-        if columns != self.columns:
-            self.columns = columns
-            self.canvas.yview_moveto((first // columns) / max(1, self.rows))
-        self.canvas.delete("empty")
-        if not self.visible:
-            message = {
-                "Selected": "No photos selected. Choose photos from All Photos to add them here.",
-                "Needs Review": "No photos left to review.",
-                "Excluded": "No photos excluded.",
-            }.get(self.view.get(), "No photos in this view.")
-            if not self.photos and not self.source:
-                message = self.source_text.get()
-            elif not self.photos and self.job:
-                message = "Scanning photos…"
-            elif not self.photos:
-                message = "Click Scan Photos to browse this folder."
-            self.canvas.create_text(width // 2, 60, tags="empty", text=message)
-        if event:
-            self.draw_cards()
-
-    def on_scroll(self, start, end):
-        self.scrollbar.set(start, end)
-        self.draw_cards()
-
-    def create_card(self, photo):
-        frame = tk.Frame(self.canvas, highlightthickness=2, background="white")
-        item = self.canvas.create_window(0, 0, anchor="nw", window=frame)
-        badge = tk.Label(frame, font="TkHeadingFont", pady=4)
-        badge.pack(fill="x")
-        actions = ttk.Frame(frame)
-        actions.pack(side="bottom", fill="x", padx=5, pady=5)
-        toggle = ttk.Button(actions, command=lambda: self.toggle(photo))
-        toggle.pack(side="left", expand=True, fill="x")
-        exclude = ttk.Button(actions, text="Exclude", command=lambda: self.toggle(photo, exclude=True))
-        holder = ttk.Frame(frame, height=126)
-        holder.pack(fill="x", padx=5, pady=4)
-        holder.pack_propagate(False)
-        preview = ttk.Button(holder, text="Loading…", command=lambda: self.preview(photo))
-        preview.pack(fill="both", expand=True)
-        name = photo.path.name
-        ttk.Label(frame, text=name if len(name) <= 26 else name[:23] + "…",
-                  background="white", foreground="#172435").pack()
-        reason = ttk.Label(frame, wraplength=185, justify="center", background="white", foreground="#475569")
-        reason.pack(pady=3)
-        return PhotoCard(item, frame, photo, preview, badge, toggle, exclude, reason)
-
-    def update_card(self, card):
-        photo = card.photo
-        state = self.photo_state(photo)
-        ink, tint = CARD_COLORS[state]
-        card.frame.configure(highlightbackground=ink, highlightcolor=ink)
-        card.badge.configure(text=state, background=tint, foreground=ink)
-        reason = photo.reason
-        if photo.suggested:
-            reason = reason.removeprefix("Suggested: ")
-            if state == "Excluded":
-                reason = "Removed from your selection."
-        elif photo.needs_review and state != "Needs Review":
-            reason = reason.removeprefix("Needs manual review. ").removeprefix("Needs review. ")
-        card.reason.configure(text=reason)
-        action = "Remove" if state == "Selected" else "Select"
-        card.toggle.configure(text=action if photo.readable else "Unreadable")
-        disabled = self.job is not None or not photo.readable
-        card.toggle.state(["disabled"] if disabled else ["!disabled"])
-        if state == "Needs Review":
-            card.exclude.pack(side="left", expand=True, fill="x", padx=(4, 0))
-            card.exclude.state(["disabled"] if disabled else ["!disabled"])
-        else:
-            card.exclude.pack_forget()
-
-    def draw_cards(self, refresh=False):
-        # Only keep widgets and decoded images for the viewport and one extra row.
-        top = max(0, int(self.canvas.canvasy(0)))
-        bottom = top + self.canvas.winfo_height()
-        start = (top // self.row_height) * self.columns
-        stop = (bottom // self.row_height + 2) * self.columns
-        indices = range(start, min(stop, len(self.visible)))
-        for index, card in list(self.cards.items()):
-            if index not in indices or card.photo is not self.visible[index]:
-                self.canvas.delete(card.item)
-                card.frame.destroy()
-                del self.cards[index]
-
-        width = self.canvas.winfo_width() // self.columns
-        for index in indices:
-            photo = self.visible[index]
-            row, col = divmod(index, self.columns)
-            if index not in self.cards:
-                self.cards[index] = self.create_card(photo)
-                self.update_card(self.cards[index])
-            elif refresh:
-                self.update_card(self.cards[index])
-            card = self.cards[index]
-            self.canvas.coords(card.item, col * width + 4, row * self.row_height + 4)
-            self.canvas.itemconfigure(card.item, width=width - 8, height=self.row_height - 8)
-        if self.pending is None:
-            self.load_thumbnail()
-
-    def load_thumbnail(self):
-        # Keep a single decode in flight so fast scrolling skips obsolete work.
-        if self.pending:
-            future, button = self.pending
-            if future.done():
-                self.pending = None
-                if button.winfo_exists():
-                    try:
-                        image = future.result()
-                    except Exception:
-                        image = None
-                    if image is None:
-                        button.configure(text="Preview unavailable", state="disabled")
-                    else:
-                        button.image = ImageTk.PhotoImage(image, master=self.window)
-                        button.configure(image=button.image, text="")
-        if self.pending is None:
-            for card in self.cards.values():
-                button = card.preview
-                if button.cget("text") == "Loading…":
-                    future = self.thumbnail_worker.submit(self.preview_image, card.photo.path, (180, 110))
-                    self.pending = future, button
-                    break
-        if self.pending:
-            self.window.after(12, self.load_thumbnail)
+        self.library.refresh(reset)
 
     def close(self):
         if self.job is not None and self.job_kind == "export":
             messagebox.showinfo("Export in progress", "Wait for the current export to finish.")
             return
         self.closing = True
+        self.window.after_cancel(self.poll_timer)
         self.cancel.set()
-        self.thumbnail_worker.shutdown(wait=False, cancel_futures=True)
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.window.destroy()
+        if self.sample_dir:
+            self.sample_dir.cleanup()
 
 
 if __name__ == "__main__":
