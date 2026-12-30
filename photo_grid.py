@@ -7,7 +7,7 @@ from tkinter import font, ttk
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
-from theme import BLUE, CARD_COLORS, INK, MUTED, PANEL, WHITE, clipped, glyph, rounded, ui_font
+from theme import BLUE, CARD_COLORS, EMERALD, INK, MUTED, PANEL, WHITE, clipped, glyph, rounded, ui_font
 
 
 def _thumbnail(path, width, height):
@@ -37,7 +37,7 @@ class PhotoGrid(tk.Canvas):
         self.pending = self.poll_timer = self.resize_timer = None
         self.images = {}
         self.chips = {}
-        self.badges = {"remove": _badge("check", WHITE, BLUE),
+        self.badges = {"remove": _badge("check", WHITE, EMERALD),
                        "select": _badge("plus", BLUE, WHITE),
                        "exclude": _badge("close", "#ac3046", WHITE)}
         self.face = font.Font(self, font=ui_font(13, True))
@@ -158,6 +158,18 @@ class PhotoGrid(tk.Canvas):
     def key_for(self, index):
         return (self.gallery.visible[index].path, *self.tiles[index][2:])
 
+    def backdrop_image(self):
+        # Reuse the viewport cache, including partially visible first and last rows.
+        layer = Image.new("RGB", (max(1, self.winfo_width()//5), max(1, self.winfo_height()//5)), WHITE)
+        top = int(self.canvasy(0))
+        for i in self.indices:
+            x, y, w, h = self.tiles[i]
+            image = self.images.get(self.key_for(i))
+            if image and y+h > top and y < top+self.winfo_height():
+                tile = ImageTk.getimage(image).reduce(5)
+                layer.paste(tile, (x//5, (y-top)//5), tile)
+        return layer
+
     def clear_cache(self):
         if self.poll_timer:
             self.after_cancel(self.poll_timer)
@@ -271,7 +283,10 @@ class PhotoGrid(tk.Canvas):
             index, action = self.hover
             x, y, w, h = self.tiles[index]
             if action == "Preview":
-                name = self.gallery.visible[index].path.name
+                photo = self.gallery.visible[index]
+                name = photo.path.name
+                if self.gallery.sort_order != "scan":
+                    name = photo.date.strftime("%d %b %Y  ·  %H:%M") if photo.date else "Date unknown"
                 action = clipped(name, self.face, w-44)
                 self.hidden_state = f"state{index}"
                 self.itemconfigure(self.hidden_state, state="hidden")

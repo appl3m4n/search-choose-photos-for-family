@@ -9,13 +9,14 @@ from PIL import Image, ImageDraw, ImageTk
 
 WHITE = "#ffffff"
 BLUE = "#315cf6"
+EMERALD = "#008554"
 INK = "#14213d"
 MUTED = "#586781"
 SOFT = "#edf2ff"
 LINE = "#e3e8f1"
 PANEL = "#f3f5f9"
 CARD_COLORS = {
-    "Selected": (BLUE, SOFT),
+    "Selected": ("#076a45", "#e0f7ec"),
     "Needs Review": ("#934f09", "#fff1d8"),
     "Excluded": ("#9b364a", "#ffecf0"),
 }
@@ -102,6 +103,9 @@ def glyph(name, size, color):
             box(x-3.5, y-3.5, 7, 7, 3.5)
     elif name == "check":
         line((4, 12), (9.5, 17.5), (20, 6.5))
+    elif name == "up":
+        line((4, 12), (12, 4), (20, 12))
+        line((12, 4), (12, 20))
     elif name in ("arrow", "back"):
         x = 20 if name == "arrow" else 4
         line((12, 4), (x, 12), (12, 20))
@@ -130,6 +134,15 @@ def glyph(name, size, color):
     elif name == "search":
         box(2, 2, 16, 16, 8)
         line((15.5, 15.5), (21, 21))
+    elif name == "chevron":
+        line((9, 5), (16, 12), (9, 19))
+    elif name == "calendar":
+        box(2, 4, 20, 18, 3)
+        line((3, 10), (21, 10))
+        for x in (7, 17):
+            line((x, 2), (x, 6))
+        for x in (7, 12, 17):
+            line((x, 15), (x, 15.2))
     elif name in ("grid", "compact"):
         n = 2 if name == "grid" else 3
         step = 21 / n
@@ -137,8 +150,9 @@ def glyph(name, size, color):
             for j in range(n):
                 box(2 + i*step, 2 + j*step, step-2, step-2, 1.5, color if n == 3 else None)
     elif name == "rescan":
-        draw.arc((2*k, 2*k, 22*k, 22*k), -40, 260, fill=color, width=stroke)
-        line((14, 8), (20, 8), (20, 2))
+        draw.arc((2*k, 2*k, 22*k, 22*k), 14, 315, fill=color, width=stroke)
+        line((18.3, 5.6), (21, 8.3))
+        line((15, 8.3), (21, 8.3), (21, 2.3))
     else:
         raise ValueError(f"Unknown icon: {name}")
     return image.resize((size, size), Image.Resampling.LANCZOS)
@@ -157,6 +171,7 @@ class Button(tk.Canvas):
         "ghost": (WHITE, PANEL, INK),
         "danger": ("#bf3752", "#a72c44", WHITE),
         "link": (WHITE, SOFT, BLUE),
+        "selected": (WHITE, CARD_COLORS["Selected"][1], CARD_COLORS["Selected"][0]),
     }
 
     def __init__(self, parent, text, command, *, kind="secondary", icon=None, height=40,

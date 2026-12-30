@@ -5,7 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from theme import CARD_COLORS, INK, MUTED, SOFT, WHITE, Button, rounded, ui_font
+from overlay import Overlay
+from theme import CARD_COLORS, INK, MUTED, SOFT, WHITE, Button, icon, rounded, ui_font
 
 
 def _render(path, size):
@@ -99,17 +100,11 @@ def show_preview(gallery, photo):
     photos = tuple(gallery.visible)
     index = photos.index(photo)
     parent = gallery.window
-    dialog = tk.Toplevel(parent, bg=WHITE)
-    dialog.transient(parent)
-    width = min(max(940, parent.winfo_width()), dialog.winfo_screenwidth() - 64)
-    height = min(max(680, parent.winfo_height()), dialog.winfo_screenheight() - 110)
-    x = max(0, parent.winfo_rootx() + (parent.winfo_width() - width) // 2)
-    y = max(0, parent.winfo_rooty() + (parent.winfo_height() - height) // 2 - 30)
-    dialog.geometry(f"{width}x{height}+{x}+{y}")
-    dialog.minsize(580, 420)
+    dialog = Overlay(parent, 1400, 980)
 
-    header = tk.Frame(dialog, bg=WHITE, padx=20, pady=14)
-    header.pack(fill="x")
+    header = tk.Frame(dialog, bg=WHITE, padx=16)
+    header.pack(fill="x", pady=(0, 12))
+
     def close():
         dialog.destroy()
         grid = gallery.library.grid_view
@@ -126,8 +121,8 @@ def show_preview(gallery, photo):
     name = tk.Label(header, bg=WHITE, fg=INK, font=ui_font(17, True), anchor="w")
     name.pack(side="left", fill="x", expand=True, padx=16)
 
-    footer = tk.Frame(dialog, bg=WHITE, padx=24, pady=18)
-    footer.pack(side="bottom", fill="x")
+    footer = tk.Frame(dialog, bg=WHITE, padx=20)
+    footer.pack(side="bottom", fill="x", pady=(12, 0))
     actions = tk.Frame(footer, bg=WHITE)
     actions.pack(side="right", padx=(16, 0))
     select = Button(actions, "Select", lambda: decide(), icon="check", kind="primary")
@@ -135,7 +130,8 @@ def show_preview(gallery, photo):
     exclude = Button(actions, "Exclude", lambda: decide(True), icon="close")
     details = tk.Frame(footer, bg=WHITE)
     details.pack(side="left", fill="x", expand=True)
-    status = tk.Label(details, bg=WHITE, font=ui_font(15, True))
+    status = tk.Label(details, bg=WHITE, font=ui_font(15, True), compound="left")
+    selected_icon = icon("check", 18, CARD_COLORS["Selected"][0])
     status.pack(anchor="w")
     reason = tk.Label(details, bg=WHITE, fg=MUTED, font=ui_font(14), justify="left")
     reason.pack(anchor="w", pady=(3, 0))
@@ -146,7 +142,8 @@ def show_preview(gallery, photo):
     def refresh_actions():
         current = photos[index]
         state = gallery.photo_state(current)
-        status.configure(text=f"●  {state}", fg=CARD_COLORS[state][0])
+        status.configure(text=f" {state}" if state == "Selected" else f"●  {state}",
+                         image=selected_icon if state == "Selected" else "", fg=CARD_COLORS[state][0])
         enabled = "normal" if current.readable and gallery.job is None else "disabled"
         for action in (select, remove, exclude):
             action.pack_forget()
@@ -168,7 +165,6 @@ def show_preview(gallery, photo):
             return
         index += step
         current = photos[index]
-        dialog.title(current.path.name)
         name.configure(text=current.path.name)
         reason.configure(text=f"Scan result  ·  {current.reason}")
         position.configure(text=f"{index + 1:,} of {len(photos):,}")
@@ -177,11 +173,9 @@ def show_preview(gallery, photo):
         refresh_actions()
         stage.show(current.path)
 
-    dialog.protocol("WM_DELETE_WINDOW", close)
-    dialog.bind("<Escape>", lambda e: close())
+    dialog.dismiss = close
     dialog.bind("<Left>", lambda e: move(-1))
     dialog.bind("<Right>", lambda e: move(1))
     dialog.bind("<space>", lambda e: decide() if e.widget in (stage, dialog) else None)
-    dialog.grab_set()
     move(0)
     return dialog

@@ -6,9 +6,9 @@ Run `python app.py` in your project environment. On Windows with the existing vi
 
 ## How it works
 
-1. **Choose a folder.** Turn on **Include subfolders** if your photos are organized into albums. Set **Max suggestions** to limit the initial shortlist.
+1. **Choose a folder.** In the folder browser, click a folder to select it or double-click to open it. You can also paste a path with Ctrl+L and confirm with Ctrl+Enter. Turn on **Include subfolders** for nested albums. Set **Max suggestions** to limit the initial shortlist.
 2. **Start scan.** The app looks for clear, well-exposed photos and groups near-duplicates. It suggests the strongest photo from each group and leaves likely screenshots and potentially inappropriate images out of the shortlist. Cancelling leaves the last completed selection in place.
-3. **Review the results.** Scans open in **All photos**. Blue checkmarks include automatic picks and photos you add. Amber **Needs review** labels mark photos that need a decision. Red **Excluded** labels mark photos that stay out of the export. Click a thumbnail to see the entire photo and its original scan result.
+3. **Review the results.** Scans open in **All photos**. Green checkmarks mark automatic picks and photos you add. Amber **Needs review** labels mark photos that need a decision. Red **Excluded** labels mark photos that stay out of the export. Click a thumbnail to see the entire photo and its original scan result.
 4. **Copy your selection.** Check the **Selected** tab, click **Copy selected**, choose a destination and confirm the count. The export includes all selected photos, even those hidden by search or a filter. Click **Open folder** to see your copies.
 
 ## What makes a good suggestion
@@ -22,15 +22,19 @@ Screenshots and potentially inappropriate images get a visible exclusion reason.
 | Control | What it does |
 | --- | --- |
 | **Choose folder** or Ctrl+O | Pick a new source folder. **Rescan** lets you change settings for the current one. |
-| **Search photos** or Ctrl+F | Filter by filename or detected subject. Press Esc in the search field to clear it. |
+| **Folder trail** | Click either of the last two folder names to browse from that location. |
+| **Sort by date** | Choose **Newest first**, **Oldest first** or **Scan order**. Hover over a thumbnail in date order to see its date and time. |
+| **Magnifying glass** or Ctrl+F | Expand search to filter by filename or detected subject. Press Esc or click × to clear and collapse it. |
 | **Grid icon** | Switch between large and compact thumbnails. |
 | **Arrow keys** | Move between photos in the focused grid or preview. |
 | **Enter** or click a thumbnail | Open a full preview. Press Esc to return to the grid. |
-| **+** or blue checkmark | Select or remove a photo. Space toggles the focused photo. |
+| **+** or green checkmark | Select or remove a photo. Space toggles the focused photo. |
 | **×** or X in the grid | Exclude a photo that needs review. |
 | **Exclude people** | Pick faces in the current selection and review matches before removing photos. |
 | **Undo** or Ctrl+Z | Reverse the last selection change in the gallery. |
 | **How it works** or F1 | Read the selection criteria and review tips. |
+
+Date sorting uses the camera’s original capture time, then the digitized time, then the file’s last modification time. Files with no usable date appear last. Sorting changes the gallery and preview order only. It preserves your selections, the original ranking and the order used when copying.
 
 ## Privacy and file handling
 
@@ -49,4 +53,4 @@ Face matching runs locally. The app keeps face comparisons in memory and does no
 
 ## Interface tests
 
-Run `python -m unittest -v test_gallery` in a desktop session with Tk available. These tests use sample images and temporary directories. They exercise scan settings, scrolling, filters, preview, face review, undo, cancellation and copying without opening a personal photo library.
+Run `python -m unittest -v test_gallery test_photo_dates` in a desktop session with Tk available. These tests use sample images and temporary directories. They exercise date handling, folder navigation, search, scan settings, scrolling, filters, preview, face review, undo, cancellation and copying without opening a personal photo library.

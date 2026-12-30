@@ -3,12 +3,16 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import Gallery, Photo
 from controls import scan_settings
+from folder_picker import choose_folder
+from library import SortMenu
+from overlay import Overlay
 from people import Group, review_people
 from preview import show_preview
 from theme import Button
@@ -99,6 +103,7 @@ class GalleryTests(unittest.TestCase):
         self.app.undo()
         self.assertEqual(self.app.visible, initial)
         self.library.switch("All Photos")
+        self.library.search_button.invoke()
         self.app.search.set("sUNset")
         self.window.update()
         self.assertEqual(len(self.app.visible), 1)
@@ -106,6 +111,7 @@ class GalleryTests(unittest.TestCase):
         self.library.clear.invoke()
         self.window.update()
         self.assertFalse(self.library.clear.winfo_ismapped())
+        self.assertTrue(self.library.search_button.winfo_ismapped())
         self.assertEqual(len(self.app.visible), 9)
         self.grid.key(SimpleNamespace(keysym="Right"))
         active = self.app.visible[self.grid.active]
@@ -149,9 +155,12 @@ class GalleryTests(unittest.TestCase):
             self.app.cancel_scan()
             self.wait_for(lambda: self.app.job is None)
             self.assertEqual(original, self.app.selected)
-            with patch("app.filedialog.askdirectory", return_value=directory), \
-                    patch("app.messagebox.askyesno", return_value=True):
+            with patch("app.choose_folder", side_effect=lambda w, t, callback, **kw: callback(folder)):
                 self.app.start_export()
+                dialog = self.window.grab_current()
+                self.assertIsInstance(dialog, Overlay)
+                self.assertEqual(list(folder.iterdir()), [])
+                next(w for w in children(dialog) if isinstance(w, Button) and w.text == "Copy photos").invoke()
                 self.wait_for(lambda: self.app.job is None)
             for path in original:
                 self.assertEqual(path.read_bytes(), (self.app.output / path.name).read_bytes())
@@ -165,6 +174,140 @@ class GalleryTests(unittest.TestCase):
             self.assertFalse(self.app.demo)
             self.assertEqual(self.app.photos, [])
             self.assertTrue(self.library.rescan.winfo_ismapped())
+
+    def test_in_window_navigation(self):
+        chosen = []
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Album").mkdir()
+            dialog = choose_folder(self.window, "Choose a folder", chosen.append, initial=path)
+            browser = dialog.winfo_children()[0]
+            self.wait_for(lambda: browser.folders.get_children())
+            self.assertIs(self.window.grab_current(), dialog)
+            self.assertIs(dialog.winfo_toplevel(), self.window)
+            browser.folders.selection_set(browser.folders.get_children()[0])
+            browser.confirm()
+            self.wait_for(lambda: chosen)
+            self.assertEqual(chosen, [path / "Album"])
+            self.assertIsNone(self.window.grab_current())
+        self.samples()
+        self.assertTrue(self.library.search_area.winfo_ismapped())
+        self.assertIs(self.library.search_area.master, self.app.header)
+        self.assertFalse(self.library.field.winfo_ismapped())
+        self.assertTrue(self.library.search_button.winfo_ismapped())
+        self.app.focus_search()
+        self.window.update()
+        self.assertTrue(self.library.field.winfo_ismapped())
+        self.assertGreater(self.library.field.winfo_width(), 90)
+        self.library.clear_search()
+        dialog = show_preview(self.app, self.app.photos[0])
+        self.window.update()
+        self.assertIs(dialog.winfo_toplevel(), self.window)
+        self.assertTrue(dialog.backdrop.winfo_ismapped())
+        self.assertFalse(any(isinstance(w, tk.Toplevel) for w in children(self.window)))
+        self.window.geometry("1060x710")
+        self.window.update()
+        self.assertEqual(dialog.winfo_width(), self.window.winfo_width()-80)
+        dialog.dismiss()
+        self.assertIsNone(self.window.grab_current())
+        self.assertFalse(dialog.backdrop.winfo_exists())
+
+    def test_folder_trail_and_date_menu(self):
+        self.samples()
+        source = Path("Pictures") / "iPhone Backups" / "Family gathering"
+        photos = self.app.photos[:4]
+        for photo, day in zip(photos, (2, None, 2, 1)):
+            photo.date = datetime(2026, 12, day) if day else None
+        self.app.show_results(photos, source, None)
+        self.window.update()
+        self.assertEqual(self.library.parent_crumb["text"], "iPhone Backups")
+        self.assertEqual(self.library.current_crumb["text"], "Family gathering")
+        self.assertTrue(self.library.separator.winfo_ismapped())
+        with patch.object(self.app, "choose") as choose:
+            self.library.parent_crumb.event_generate("<Button-1>")
+            choose.assert_called_once_with(source.parent)
+        original = self.app.photos.copy()
+        selected = self.app.selected.copy()
+        for order, expected in (("oldest", [3, 0, 2, 1]), ("newest", [0, 2, 3, 1]),
+                                ("scan", [0, 1, 2, 3])):
+            self.library.sort_button.invoke()
+            self.window.update()
+            menu = self.window.grab_current()
+            self.assertIsInstance(menu, SortMenu)
+            self.assertIs(menu.winfo_toplevel(), self.window)
+            menu.rows[list(menu.OPTIONS).index(order)].event_generate("<Button-1>")
+            self.window.update()
+            self.assertIsNone(self.window.grab_current())
+            self.assertEqual(self.app.visible, [original[i] for i in expected])
+            self.assertEqual(self.app.photos, original)
+            self.assertEqual(self.app.selected, selected)
+        self.library.set_sort("oldest")
+        self.library.switch("Excluded")
+        self.assertEqual(self.app.visible, [original[2], original[1]])
+        self.app.search.set("Lake")
+        self.assertEqual(self.app.visible, [original[1]])
+        self.library.clear_search()
+        self.assertEqual(self.app.visible, [original[2], original[1]])
+
+    def test_modal_keyboard_and_rescan(self):
+        self.samples()
+        self.app.show_criteria()
+        self.window.update()
+        guide = self.window.grab_current()
+        self.assertIsInstance(guide, Overlay)
+        self.assertIs(guide.winfo_toplevel(), self.window)
+        close = next(w for w in children(guide) if isinstance(w, Button))
+        self.assertIn(str(guide), close.bindtags())
+        self.assertNotIn(str(self.window), close.bindtags())
+        self.assertTrue(guide.bind("<Escape>"))
+        if self.window.focus_get() is None:
+            # Tk drops synthetic key events in background windows. Dispatch
+            # the same binding as a virtual event without stealing focus.
+            guide.tk.call("bind", str(guide), "<<TestDismiss>>", guide.bind("<Escape>"))
+            close.event_generate("<<TestDismiss>>")
+        else:
+            close.event_generate("<Escape>")
+        self.window.update()
+        self.assertIsNone(self.window.grab_current())
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.app.show_results(self.app.photos, folder, None)
+            self.app.toggle(self.app.photos[0])
+            original = set(self.app.selected)
+            self.library.rescan.invoke()
+            self.window.update()
+            settings = self.window.grab_current()
+            rescan = next(w for w in children(settings) if isinstance(w, Button) and w.text == "Rescan folder")
+            field = next(w for w in children(settings) if isinstance(w, tk.Entry))
+            field.delete(0, "end")
+            field.insert(0, "0")
+            rescan.invoke()
+            self.assertIs(self.window.grab_current(), settings)
+            field.delete(0, "end")
+            field.insert(0, "10")
+            rescan.invoke()
+            self.window.update()
+            confirm = self.window.grab_current()
+            self.assertIsInstance(confirm, Overlay)
+            self.assertFalse(settings.winfo_exists())
+            self.assertIsNone(self.app.job)
+            confirm.dismiss()
+            self.assertEqual(self.app.selected, original)
+            self.assertIsNone(self.window.grab_current())
+
+    def test_invalid_folder_and_cancel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            panel = choose_folder(self.window, "Choose a folder", self.fail, initial=Path(directory))
+            browser = panel.winfo_children()[0]
+            browser.path.set(str(Path(directory) / "missing"))
+            browser.confirm()
+            self.wait_for(lambda: browser.timer is None)
+            self.assertTrue(browser.message.winfo_ismapped())
+            self.assertTrue(browser.entry["state"] == "normal")
+            self.assertIs(self.window.grab_current(), panel)
+            panel.dismiss()
+            self.assertIsNone(self.window.grab_current())
 
     def test_large_collection_and_unreadable_files(self):
         photos = [Photo(Path(f"{n}.jpg"), aspect=.7+(n%8)/5, readable=False) for n in range(10000)]

@@ -6,7 +6,7 @@ from tkinter import font
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
-from theme import BLUE, INK, MUTED, WHITE, Button, glyph, icon, rounded, ui_font
+from theme import BLUE, EMERALD, INK, MUTED, WHITE, Button, glyph, icon, rounded, ui_font
 
 
 SAMPLES = ("Santorini", "Lake walk", "Wildflowers", "Buddy", "Sunset", "At the cafe",
@@ -43,7 +43,7 @@ def mosaic(width, height):
             if index in (3, 4, 8):
                 size = max(26, min(38, width // 19))
                 check = Image.new("RGBA", (size*4, size*4))
-                ImageDraw.Draw(check).ellipse((1, 1, size*4-2, size*4-2), fill=BLUE, outline=WHITE, width=9)
+                ImageDraw.Draw(check).ellipse((1, 1, size*4-2, size*4-2), fill=EMERALD, outline=WHITE, width=9)
                 check.alpha_composite(glyph("check", size*2, WHITE), (size, size))
                 check = check.resize((size, size), Image.Resampling.LANCZOS)
                 offset = w//15
@@ -63,6 +63,7 @@ class Welcome(tk.Frame):
     def __init__(self, parent, choose, demo):
         super().__init__(parent, bg=WHITE)
         self.art = tk.Label(self, bg=WHITE, bd=0)
+        self.art.backdrop_image = lambda: getattr(self, "artwork", None)
         self.copy = tk.Frame(self, bg=WHITE)
         self.title = tk.Label(self.copy, text="Your best photos,", bg=WHITE, fg=INK, padx=0, pady=0)
         self.subtitle = tk.Label(self.copy, text="ready to share.", bg=WHITE, fg=BLUE, padx=0, pady=0)
@@ -106,7 +107,8 @@ class Welcome(tk.Frame):
 
     def paint(self, width, height):
         self.timer = None
-        self.image = ImageTk.PhotoImage(mosaic(width, height), master=self)
+        self.artwork = mosaic(width, height)
+        self.image = ImageTk.PhotoImage(self.artwork, master=self)
         self.art.configure(image=self.image)
 
     def destroy(self):

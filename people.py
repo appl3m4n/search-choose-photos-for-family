@@ -6,6 +6,7 @@ from tkinter import font, ttk
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
+from overlay import Overlay
 from theme import BLUE, INK, LINE, MUTED, SOFT, WHITE, Button, rounded, ui_font
 
 
@@ -192,17 +193,7 @@ class _ReviewGrid(tk.Canvas):
 
 
 def review_people(parent, groups, previews, skipped, apply):
-    dialog = tk.Toplevel(parent, bg=WHITE)
-    dialog.title("Exclude People")
-    dialog.transient(parent)
-    width = min(800, dialog.winfo_screenwidth() - 48)
-    height = min(612, dialog.winfo_screenheight() - 96)
-    x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
-    y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
-    dialog.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
-    dialog.minsize(520, 440)
-    dialog.bind("<Escape>", lambda e: dialog.destroy())
-    dialog.grab_set()
+    dialog = Overlay(parent, 800, 612)
     step = tk.Label(dialog, bg=WHITE, fg=BLUE, font=ui_font(12, True))
     step.pack(anchor="w", padx=28, pady=(22, 4))
     heading = tk.Label(dialog, bg=WHITE, fg=INK, font=ui_font(26, True))

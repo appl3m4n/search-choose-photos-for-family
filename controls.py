@@ -2,30 +2,18 @@
 import re
 import tkinter as tk
 from pathlib import Path
-from tkinter import font, messagebox, ttk
+from tkinter import font, ttk
 
+from overlay import Overlay
 from theme import BLUE, INK, LINE, MUTED, PANEL, SOFT, WHITE, Button, clipped, icon, ui_font
-
-
-def dialog_for(parent, title, width, height):
-    dialog = tk.Toplevel(parent, bg=WHITE)
-    dialog.title(title)
-    dialog.transient(parent)
-    x = parent.winfo_rootx() + (parent.winfo_width()-width)//2
-    y = parent.winfo_rooty() + (parent.winfo_height()-height)//2
-    dialog.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
-    dialog.resizable(False, False)
-    dialog.grab_set()
-    dialog.bind("<Escape>", lambda e: dialog.destroy())
-    return dialog
 
 
 def scan_settings(gallery, source: Path | None):
     parent = gallery.window
     title = "Scan photos" if source else "Scan settings"
-    dialog = dialog_for(parent, title, 500, 399 if source else 338)
+    dialog = Overlay(parent, 500, 388 if source else 330)
     body = tk.Frame(dialog, bg=WHITE)
-    body.pack(fill="both", expand=True, padx=28, pady=22)
+    body.pack(fill="both", expand=True, padx=24, pady=8)
     tk.Label(body, bg=WHITE, fg=INK, font=ui_font(26, True), text=title).pack(anchor="w")
     if source:
         face = font.Font(dialog, font=ui_font(14))
@@ -75,6 +63,8 @@ def scan_settings(gallery, source: Path | None):
     field.bind("<Up>", lambda e: step(1))
     field.bind("<Down>", lambda e: step(-1))
     Button(max_row, "", lambda: step(-1), height=32, icon="minus").pack(side="right")
+    error = tk.Label(body, bg=WHITE, fg="#9b364a", font=ui_font(13, True))
+    error.pack(anchor="e", pady=(6, 0))
 
     def confirm():
         try:
@@ -82,8 +72,9 @@ def scan_settings(gallery, source: Path | None):
             if not 1 <= count <= 10000:
                 raise ValueError
         except ValueError:
-            messagebox.showwarning("Max suggestions", "Enter a number from 1 to 10,000.", parent=dialog)
+            error.configure(text="Enter a number from 1 to 10,000.")
             field.focus_set()
+            field.select_range(0, "end")
             return
         gallery.limit.set(str(count))
         gallery.recursive.set(recursive.get())
@@ -107,9 +98,9 @@ class Progress:
         kind = gallery.job_kind
         title = {"scan": "Scanning photos", "people": "Finding people",
                  "export": "Copying photos"}[kind]
-        self.dialog = dialog = dialog_for(gallery.window, title, 496, 238)
+        self.dialog = dialog = Overlay(gallery.window, 496, 208)
         tk.Label(dialog, text=title, bg=WHITE, fg=INK, font=ui_font(24, True)).pack(
-            anchor="w", padx=26, pady=(22, 8))
+            anchor="w", padx=26, pady=(12, 8))
         self.face = font.Font(dialog, font=ui_font(14))
         self.detail = tk.Label(dialog, font=self.face, bg=WHITE, fg=MUTED, anchor="w")
         self.detail.pack(fill="x", padx=26)
@@ -132,7 +123,8 @@ class Progress:
         else:
             tk.Label(dialog, text="Originals stay in place.", bg=WHITE, fg=MUTED,
                      font=ui_font(14)).pack(side="right", padx=26)
-        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        # A stray click outside a progress panel must not cancel a running job.
+        dialog.dismiss = lambda: None
         dialog.bind("<Escape>", lambda e: cancel())
         dialog.focus_set()
         self.update(gallery.status.get())

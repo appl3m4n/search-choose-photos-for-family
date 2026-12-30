@@ -15,15 +15,17 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
-from tkinter import filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
-from controls import Progress, dialog_for, scan_settings
+from controls import Progress, scan_settings
 from family_relevance import load_relevance
+from folder_picker import choose_folder
 from library import Library
+from overlay import Overlay, prompt
 from people import find_people, review_people
+from photo_dates import photo_date
 from preview import show_preview
 from theme import BLUE, INK, LINE, MUTED, WHITE, Button, icon, ui_font
 from welcome import SAMPLES, Welcome, samples
@@ -52,6 +54,7 @@ class Photo:
     suggested: bool = False
     subject: str = ""
     needs_review: bool = False
+    date: datetime | None = None
 
 
 def image_paths(root: Path, recursive: bool, cancel: threading.Event):
@@ -73,12 +76,15 @@ def analyze(path: Path, root: Path, detector, relevance) -> Photo:
     try:
         with Image.open(path) as source:
             metadata = source.getexif()
+            photo.date = photo_date(path, metadata)
             has_camera = bool(metadata.get(271) or metadata.get(272))
             width, height = source.size
             image = ImageOps.exif_transpose(source)
             image.thumbnail((960, 960), Image.Resampling.LANCZOS)
             image = image.convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):
+        if photo.date is None:
+            photo.date = photo_date(path, None)
         photo.readable = False
         photo.reason = "Could not read this image."
         return photo
@@ -298,6 +304,7 @@ class Gallery:
         self.recursive = tk.BooleanVar(value=True)
         self.limit = tk.StringVar(value="50")
         self.search = tk.StringVar(value="")
+        self.sort_order = "scan"
 
         window.title("Family Photo Picker")
         window.configure(bg=WHITE)
@@ -307,7 +314,7 @@ class Gallery:
         window.minsize(820, 540)
         window.protocol("WM_DELETE_WINDOW", self.close)
 
-        header = tk.Frame(window, bg=WHITE, padx=32, pady=17)
+        self.header = header = tk.Frame(window, bg=WHITE, padx=32, pady=17)
         header.pack(fill="x")
         self.logo = icon("logo", 35, BLUE)
         window.iconphoto(True, self.logo)
@@ -331,9 +338,8 @@ class Gallery:
         self.poll_timer = window.after(100, self.poll)
 
     def focus_search(self):
-        if self.library.winfo_ismapped() and self.job is None:
-            self.library.field.focus_set()
-            self.library.field.select_range(0, "end")
+        if self.library.winfo_ismapped() and self.job is None and not self.window.grab_current():
+            self.library.expand_search()
 
     def status_changed(self, *_):
         if self.progress:
@@ -367,9 +373,10 @@ class Gallery:
                     "Sample for review. Select it or exclude it." if review else
                     "Sample exclusion. You can still add it.")
                 aspect = (.86, 1.43, 1.08, .95, .8, .97, 1.45, .8, 1.2)[index]
-                photos.append(Photo(path, reason=reason, aspect=aspect, suggested=chosen, needs_review=review))
+                photos.append(Photo(path, reason=reason, aspect=aspect, suggested=chosen,
+                                    needs_review=review, date=photo_date(path, None)))
         except OSError as error:
-            messagebox.showerror("Could not open samples", str(error))
+            prompt(self.window, "Could not open samples", str(error))
             return
         self.show_results(photos, None, "These are example picks. Choose a folder to scan your own photos.")
 
@@ -377,6 +384,8 @@ class Gallery:
         if not self.demo or self.job is not None:
             return
         self.library.pack_forget()
+        self.library.collapse_search()
+        self.library.search_area.pack_forget()
         self.choose_button.pack_forget()
         self.settings_button.pack(side="right", before=self.help_button)
         self.welcome.pack(fill="both", expand=True)
@@ -388,10 +397,14 @@ class Gallery:
         self.output = None
         self.status.set("")
         self.view.set("All Photos")
+        self.sort_order = "scan"
         self.search.set("")
         self.welcome.choose.focus_set()
 
     def show_results(self, photos, source, message):
+        if self.source != source:
+            self.sort_order = "scan"
+        self.library.collapse_search()
         self.photos, self.source = photos, source
         self.demo = source is None
         self.output = None
@@ -404,6 +417,7 @@ class Gallery:
         self.welcome.pack_forget()
         self.settings_button.pack_forget()
         self.choose_button.pack(side="right", before=self.help_button)
+        self.library.search_area.pack(side="left", fill="both", expand=True, padx=(12, 0))
         self.library.pack(fill="both", expand=True)
         if self.search.get():
             self.search.set("")
@@ -411,9 +425,9 @@ class Gallery:
             self.reset_view()
 
     def show_criteria(self):
-        dialog = dialog_for(self.window, "How it works", 620, min(612, self.window.winfo_screenheight()-100))
+        dialog = Overlay(self.window, 620, 612)
         tk.Label(dialog, text="How it works", bg=WHITE, fg=INK, font=ui_font(26, True)).pack(
-            anchor="w", padx=26, pady=(20, 6))
+            anchor="w", padx=26, pady=(6, 6))
         close = Button(dialog, "Got it", dialog.destroy, kind="primary")
         close.pack(side="bottom", anchor="e", padx=26, pady=(4, 18))
         guide = ScrolledText(dialog, wrap="word", relief="flat", bg=WHITE, fg=MUTED,
@@ -460,24 +474,28 @@ class Gallery:
         guide.yview_moveto(0)
         close.focus_set()
 
-    def choose(self):
+    def choose(self, initial=None):
         if self.job is not None:
             return
-        path = filedialog.askdirectory(title="Choose your photo folder", mustexist=True)
-        if path:
-            scan_settings(self, Path(path))
+        choose_folder(self.window, "Choose your photo folder",
+                      lambda path: scan_settings(self, path), initial=initial or self.source)
 
     def start_scan(self, source=None):
         source = source or self.source
         if source is None or self.job is not None:
             return
-        if self.history and not messagebox.askyesno(
-            "Replace current selection?", "A completed scan will replace your manual selection."
-        ):
-            return
-        self.scanning = source
-        self.start_job("scan", "Finding photos…", scan, source, self.recursive.get(),
-                       int(self.limit.get()), self.cancel)
+
+        def begin():
+            self.scanning = source
+            self.start_job("scan", "Finding photos…", scan, source, self.recursive.get(),
+                           int(self.limit.get()), self.cancel)
+
+        if self.history:
+            prompt(self.window, "Replace current selection?",
+                   "A completed scan will replace your manual selection. Your original photos will stay in place.",
+                   accept="Start scan", action=begin)
+        else:
+            begin()
 
     def start_job(self, kind, message, work, *args):
         self.cancel.clear()
@@ -509,16 +527,15 @@ class Gallery:
     def start_export(self):
         if self.job is not None or not self.selected:
             return
-        parent = filedialog.askdirectory(title="Where should the new folder go?")
-        if not parent:
-            return
-        if not messagebox.askyesno(
-            "Copy selected photos?",
-            f"Copy {len(self.selected):,} selected photos into a new folder inside:\n\n{parent}",
-        ):
-            return
+        choose_folder(self.window, "Choose a destination", self.confirm_export,
+                      initial=self.output.parent if self.output else None, destination=True)
+
+    def confirm_export(self, parent):
         paths = [photo.path for photo in self.photos if photo.path in self.selected]
-        self.start_job("export", "Preparing export…", export_photos, Path(parent), paths)
+        prompt(self.window, "Copy selected photos?",
+               f"Copy {len(paths):,} selected photos into a new folder inside\n\n{parent}",
+               accept="Copy photos", action=lambda: self.start_job(
+                   "export", "Preparing export…", export_photos, parent, paths))
 
     def open_output(self):
         if self.output is None:
@@ -530,7 +547,7 @@ class Gallery:
                 command = "open" if sys.platform == "darwin" else "xdg-open"
                 subprocess.Popen([command, str(self.output)])
         except OSError as error:
-            messagebox.showerror("Could not open folder", f"{self.output}\n\n{error}")
+            prompt(self.window, "Could not open folder", f"{self.output}\n\n{error}")
 
     def poll(self):
         latest = None
@@ -569,13 +586,14 @@ class Gallery:
                         self.show_errors(errors)
             except Exception as error:
                 self.status.set("The operation failed.")
-                messagebox.showerror("Operation failed", str(error))
+                prompt(self.window, "Operation failed", str(error))
 
         if not self.closing:
             self.poll_timer = self.window.after(100, self.poll)
 
     def show_errors(self, errors):
-        dialog = dialog_for(self.window, "Export issues", 660, 440)
+        dialog = Overlay(self.window, 660, 440)
+        Button(dialog, "Close", dialog.destroy).pack(side="bottom", anchor="e", padx=24, pady=6)
         tk.Label(dialog, text="Some photos couldn’t be copied", bg=WHITE, fg=INK,
                  font=ui_font(22, True)).pack(anchor="w", padx=24, pady=20)
         text = ScrolledText(dialog, wrap="word", bg=WHITE, fg=MUTED, bd=0, font=ui_font(14))
@@ -631,11 +649,17 @@ class Gallery:
             if (view == "All Photos" or self.photo_state(photo) == view)
             and (not query or query in photo.path.name.casefold() or query in photo.subject.casefold())
         ]
+        if self.sort_order != "scan":
+            # Sort just the filtered view. Ties keep their scan ranking, and
+            # missing dates trail the dated photos in either direction.
+            newest = self.sort_order == "newest"
+            missing = datetime.min if newest else datetime.max
+            self.visible.sort(key=lambda photo: photo.date or missing, reverse=newest)
         self.library.refresh(reset)
 
     def close(self):
         if self.job is not None and self.job_kind == "export":
-            messagebox.showinfo("Export in progress", "Wait for the current export to finish.")
+            self.status.set("Please wait for copying to finish before closing the app.")
             return
         self.closing = True
         self.window.after_cancel(self.poll_timer)
