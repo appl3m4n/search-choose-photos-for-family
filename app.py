@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 import multiprocessing
 import os
 import queue
@@ -57,6 +58,14 @@ class Photo:
     subject: str = ""
     needs_review: bool = False
     date: datetime | None = None
+    signature: bytes = b""
+    group: Path | None = None
+
+    @property
+    def category(self):
+        return {"people": "People", "person detected": "People", "gathering": "People",
+                "animals": "Animals", "monuments": "Monuments", "screenshots": "Screenshots",
+                "outing": "Scenery", "special occasion": "Events"}.get(self.subject, "Other")
 
 
 def image_paths(root: Path, recursive: bool, cancel: threading.Event):
@@ -79,7 +88,6 @@ def analyze(path: Path, root: Path, detector, relevance, previews=None) -> Photo
         with Image.open(path) as source:
             metadata = source.getexif()
             photo.date = photo_date(path, metadata)
-            has_camera = bool(metadata.get(271) or metadata.get(272))
             width, height = source.size
             image = ImageOps.exif_transpose(source)
             image.thumbnail((960, 960), Image.Resampling.LANCZOS)
@@ -101,10 +109,15 @@ def analyze(path: Path, root: Path, detector, relevance, previews=None) -> Photo
     if edges.width > 2 and edges.height > 2:
         edges = edges.crop((1, 1, edges.width - 1, edges.height - 1))
     sharpness = ImageStat.Stat(edges).stddev[0]
-    photo.quality = min(sharpness, 55) - abs(photo.light - 128) * 0.24
+    histogram = gray.histogram()
+    clipped = (sum(histogram[:5]) + sum(histogram[-5:])) / (gray.width * gray.height)
+    resolution = min(6, math.log2(1 + width * height / 250000))
+    photo.quality = (min(sharpness, 55) + resolution - abs(photo.light - 128) * .14
+                     - clipped * 24)
+    photo.signature = image.resize((16, 16), Image.Resampling.BOX).tobytes()
 
     small = gray.resize((9, 8), Image.Resampling.LANCZOS)
-    pixels = list(small.getdata())
+    pixels = small.tobytes()
     for y in range(8):
         for x in range(8):
             start = y * 9 + x
@@ -112,24 +125,15 @@ def analyze(path: Path, root: Path, detector, relevance, previews=None) -> Photo
             photo.fingerprint |= int(pixels[start] > pixels[start + 1])
 
     if SCREENSHOT_NAME.search(str(path.relative_to(root))):
+        photo.subject = "screenshots"
         photo.reason = "Likely screenshot based on its file or folder name."
-        return photo
-
-    aspect = max(width, height) / min(width, height)
-    if path.suffix.lower() == ".png" and not has_camera and aspect >= 1.65:
-        photo.reason = "Possible screenshot based on its format and dimensions."
-        return photo
-
-    if detector is None:
-        photo.needs_review = True
-        photo.reason = "Needs manual review. The nudity check was unavailable."
         return photo
 
     # Encode the corrected, downscaled preview in memory for local inference.
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=90)
     try:
-        detections = detector.detect(buffer.getvalue())
+        detections = detector.detect(buffer.getvalue()) if detector is not None else []
         for detection in detections:
             if detection["class"] in SENSITIVE_LABELS and detection["score"] >= 0.35:
                 photo.reason = "Possible nudity. Review before sharing."
@@ -139,75 +143,86 @@ def analyze(path: Path, root: Path, detector, relevance, previews=None) -> Photo
         photo.reason = "Needs manual review. The nudity check failed for this file."
         photo.needs_review = True
 
+    if detector is None:
+        photo.needs_review = True
+        photo.reason = "Needs manual review. The nudity check was unavailable."
+
     if previews is not None and not photo.reason:
         # Publish only checked images, before the slower subject analysis.
         thumb = ImageOps.fit(image, (102, 74), method=Image.Resampling.LANCZOS)
         thumb.info.clear()
         previews.append((path.name, thumb))
 
+    # Category assignment must never clear a safety or manual-review decision.
+    reason = "Needs manual review. The subject checker was unavailable."
+    if relevance is not None:
+        try:
+            photo.subject, reason = relevance.assess(image)
+        except Exception:
+            reason = "Needs manual review. The subject check failed for this file."
     if not photo.reason:
-        if relevance is None:
-            photo.needs_review = True
-            photo.reason = "Needs manual review. The subject checker was unavailable."
-        else:
-            try:
-                photo.subject, photo.reason = relevance.assess(image)
-                photo.needs_review = photo.reason.startswith("Needs review.")
-            except Exception:
-                photo.needs_review = True
-                photo.reason = "Needs manual review. The subject check failed for this file."
-
+        photo.reason = reason
+        photo.needs_review = reason.startswith("Needs ")
     return photo
 
 
+def same_shot(photo, other):
+    if abs(math.log(photo.aspect / other.aspect)) > .08:
+        return False
+    distance = (photo.fingerprint ^ other.fingerprint).bit_count()
+    if distance > 12 or abs(photo.light - other.light) > 25:
+        return False
+    # Compare corresponding RGB blocks after compensating for modest exposure changes.
+    # Flat images have identical gradient hashes, so require a close color match too.
+    a, b = photo.signature, other.signature
+    if a == b:
+        return True
+    if not a or not b:
+        return False
+    flat = min(photo.fingerprint.bit_count(), other.fingerprint.bit_count()) < 4
+    shift = 0 if flat else photo.light - other.light
+    tolerance = 3 if flat else (22 if distance <= 6 else 15)
+    return sum((x - y - shift)**2 for x, y in zip(a, b)) <= len(a) * tolerance**2
+
+
 def suggest(photos: list[Photo], limit: int, cancel: threading.Event) -> None:
-    candidates = sorted(
-        (photo for photo in photos if not photo.reason),
-        key=lambda photo: (-photo.quality, str(photo.path).casefold()),
-    )
-    if not candidates:
-        return
-
-    typical_quality = median(photo.quality for photo in candidates)
-    # Index five bands. Hashes differing by at most four bits share a band.
-    index: dict[tuple[int, int], list[int]] = {}
-    representatives: list[Photo] = []
-
-    for photo in candidates:
+    # Eligible photos take priority so an excluded file can never displace a safe pick.
+    ranked = sorted((p for p in photos if p.readable),
+                    key=lambda p: (bool(p.reason), -p.quality, str(p.path).casefold()))
+    index = {}
+    representatives = []
+    for photo in ranked:
         if cancel.is_set():
             return
-
-        bands = [
-            (band, (photo.fingerprint >> (13 * band)) & 0x1FFF)
-            for band in range(5)
-        ]
+        bands = [(i, (photo.fingerprint >> (8*i)) & 255) for i in range(8)]
         matches = {item for band in bands for item in index.get(band, ())}
         for item in sorted(matches):
             other = representatives[item]
-            distance = (photo.fingerprint ^ other.fingerprint).bit_count()
-            if (
-                distance <= 4
-                and abs(photo.light - other.light) <= 24
-                and abs(photo.aspect - other.aspect) <= 0.10
-            ):
-                photo.reason = f"Similar to a higher-ranked photo: {other.path.name}"
+            if same_shot(photo, other):
+                photo.group = other.group = other.path
+                if not photo.reason:
+                    photo.reason = f"Similar shot. Preferred photo: {other.path.name}"
                 break
-        if photo.reason:
-            continue
+        else:
+            for band in bands:
+                index.setdefault(band, []).append(len(representatives))
+            representatives.append(photo)
 
-        position = len(representatives)
-        representatives.append(photo)
-        for band in bands:
-            index.setdefault(band, []).append(position)
-
+    candidates = [p for p in representatives if not p.reason]
+    typical = median(p.quality for p in candidates) if candidates else 0
+    for position, photo in enumerate(candidates):
         if position < limit:
             photo.suggested = True
-            if photo.quality >= typical_quality:
-                photo.reason = f"Suggested: {photo.subject}. Good sharpness and exposure."
+            if photo.group:
+                photo.reason = "Best quality score among eligible similar shots."
+            elif photo.quality >= typical:
+                photo.reason = "In the top half for overall image quality."
             else:
-                photo.reason = f"Suggested: {photo.subject}. Check image quality."
+                photo.reason = "Made the shortlist. Check focus and exposure before sharing."
         else:
             photo.reason = "Outside the shortlist limit. You can still add it."
+    for photo in photos:
+        photo.signature = b""
 
 
 class ScanOutput:
@@ -363,6 +378,7 @@ class Gallery:
         self.closing = False
 
         self.status = tk.StringVar(value="")
+        self.category = "All categories"
         self.view = tk.StringVar(value="All Photos")
         self.recursive = tk.BooleanVar(value=True)
         self.limit = tk.StringVar(value="50")
@@ -436,7 +452,8 @@ class Gallery:
                     "Sample for review. Select it or exclude it." if review else
                     "Sample exclusion. You can still add it.")
                 aspect = (.86, 1.43, 1.08, .95, .8, .97, 1.45, .8, 1.2)[index]
-                photos.append(Photo(path, reason=reason, aspect=aspect, suggested=chosen,
+                subject = {3: "animals", 4: "people", 5: "people", 7: "people"}.get(index, "outing")
+                photos.append(Photo(path, reason=reason, aspect=aspect, suggested=chosen, subject=subject,
                                     needs_review=review, date=photo_date(path, None)))
         except OSError as error:
             prompt(self.window, "Could not open samples", str(error))
@@ -468,6 +485,7 @@ class Gallery:
         if self.source != source:
             self.sort_order = "scan"
         self.library.collapse_search()
+        self.category = "All categories"
         self.photos, self.source = photos, source
         self.demo = source is None
         self.output = None
@@ -503,7 +521,8 @@ class Gallery:
              "Choose a folder, set the maximum number of suggestions and start your scan. "
              "Your photos are checked on this device. Copy selected saves full-resolution copies in a new folder."),
             ("What gets suggested?",
-             "The app looks for people, gatherings, pets, outings and special occasions. "
+             "Use All categories to browse people, animals, monuments, scenery, events and screenshots. "
+             "Duplicates shows similar shots together in scan order, with the preferred version first. "
              "It usually skips documents, products and everyday objects. If the subject "
              "check is unsure or unavailable, a visible face can qualify a photo."),
             ("What needs a closer look?",
@@ -711,17 +730,29 @@ class Gallery:
     def render(self, reset=False):
         view = self.view.get()
         query = self.search.get().strip().casefold()
-        self.visible = [
+        filtered = [
             photo for photo in self.photos
-            if (view == "All Photos" or self.photo_state(photo) == view)
-            and (not query or query in photo.path.name.casefold() or query in photo.subject.casefold())
+            if (self.category in ("All categories", photo.category)
+                 or (self.category == "Duplicates" and photo.group is not None))
+            and (not query or query in photo.path.name.casefold() or query in photo.subject.casefold()
+                 or query in photo.category.casefold())
         ]
+        self.filter_counts = dict.fromkeys(self.library.tabs, 0)
+        self.filter_counts["All Photos"] = len(filtered)
+        self.visible = []
+        for photo in filtered:
+            state = self.photo_state(photo)
+            self.filter_counts[state] += 1
+            if view == "All Photos" or state == view:
+                self.visible.append(photo)
         if self.sort_order != "scan":
             # Sort just the filtered view. Ties keep their scan ranking, and
             # missing dates trail the dated photos in either direction.
             newest = self.sort_order == "newest"
             missing = datetime.min if newest else datetime.max
             self.visible.sort(key=lambda photo: photo.date or missing, reverse=newest)
+        elif self.category == "Duplicates":
+            self.visible.sort(key=lambda p: (p.group, p.path != p.group, -p.quality))
         self.library.refresh(reset)
 
     def close(self):

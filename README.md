@@ -23,11 +23,13 @@ Screenshots and potentially inappropriate images get a visible exclusion reason.
 | --- | --- |
 | **Choose folder** or Ctrl+O | Pick a new source folder. **Rescan** lets you change settings for the current one. |
 | **Folder trail** | Click either of the last two folder names to browse from that location. |
+| **All categories** | Filter by People, Animals, Monuments, Scenery, Events, Screenshots or Other. **Duplicates** shows all versions together, preferred shot first in scan order. Tab counts reflect the category and search. |
 | **Sort by date** | Choose **Newest first**, **Oldest first** or **Scan order**. Hover over a thumbnail in date order to see its date and time. |
 | **Magnifying glass** or Ctrl+F | Expand search to filter by filename or detected subject. Press Esc or click × to clear and collapse it. |
 | **Grid icon** | Switch between large and compact thumbnails. |
 | **Arrow keys** | Move between photos in the focused grid or preview. |
-| **Enter** or click a thumbnail | Open a full preview. Press Esc to return to the grid. |
+| **Enter** or click a thumbnail | Open the preview with the current selection, category, original recommendation, scan notes and file details. Press Space to toggle selection or Esc to return to the grid. |
+| **Compare shots** | View the preferred photo alongside an alternative. Click either photo to inspect it or change its selection. The arrows cycle through alternatives. Each photo keeps its own selection. |
 | **+** or green checkmark | Select or remove a photo. Space toggles the focused photo. |
 | **×** or X in the grid | Exclude a photo that needs review. |
 | **Exclude people** | Pick faces in the current selection and review matches before removing photos. |

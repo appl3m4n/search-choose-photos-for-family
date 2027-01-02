@@ -13,17 +13,26 @@ MODEL_ID = "openai/clip-vit-base-patch32"
 REVIEW_MARGIN = 1.5
 REVIEW_REASON = "Needs review. The subject could not be classified confidently."
 SHAREABLE = (
-    ("people", "a candid camera photo with one or more people as the main subject"),
+    ("people", "a close-up portrait of a smiling man, woman or child"),
+    ("people", "a candid photo of a person or a selfie"),
+    ("people", "a family photo of parents with children outdoors"),
     ("gathering", "a personal photo of a family gathering, party, or celebration"),
-    ("pet", "a personal photo of a pet as the main subject"),
-    ("outing", "a travel photo of scenery, a landmark, or an outdoor outing"),
+    ("animals", "a photograph of a pet dog or cat"),
+    ("animals", "a wildlife photograph of an animal or bird"),
+    ("monuments", "a photograph of a famous landmark or monument"),
+    ("monuments", "a photograph of a statue, cathedral, castle or historic building"),
+    ("outing", "a landscape photograph of mountains, a lake or the sea"),
+    ("outing", "an outdoor photograph of nature, flowers or trees"),
+    ("outing", "a vacation photo of a town or city skyline"),
+    ("outing", "a photograph of a scenic road trip or sailing trip"),
     ("special occasion", "a photo of a birthday cake, holiday meal, or special occasion"),
 )
 OTHER = (
     ("clothing or everyday object", "a snapshot of a coat, jacket, or other item of clothing by itself"),
     ("everyday object", "a snapshot of an ordinary household object or piece of furniture by itself"),
     ("shopping or product photo", "a product listing or a plain photo of an item for sale"),
-    ("screenshot or document", "a screenshot, text document, receipt, or scanned page"),
+    ("screenshots", "a screenshot of a computer or phone screen with app icons, menus, messages or a website"),
+    ("documents", "a text document, receipt, or scanned page"),
 )
 LABELS = SHAREABLE + OTHER
 
@@ -53,6 +62,9 @@ class FamilyRelevance:
             raise RuntimeError(f"OpenCV could not load its face cascade: {cascade}")
 
     def load_clip(self, local_only):
+        if local_only:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
         import torch
         from transformers import CLIPModel, CLIPProcessor
 
@@ -60,16 +72,17 @@ class FamilyRelevance:
         self.processor = CLIPProcessor.from_pretrained(MODEL_ID, local_files_only=local_only)
         self.model = CLIPModel.from_pretrained(MODEL_ID, local_files_only=local_only)
         self.model.eval()
+        tokens = self.processor(text=[prompt for _, prompt in LABELS], return_tensors="pt", padding=True)
+        with torch.inference_mode():
+            text = self.model.text_projection(self.model.text_model(**tokens).pooler_output)
+            self.text_vectors = torch.nn.functional.normalize(text)
 
     def clip_scores(self, image):
-        inputs = self.processor(
-            text=[prompt for _, prompt in LABELS],
-            images=image,
-            return_tensors="pt",
-            padding=True,
-        )
+        inputs = self.processor(images=image, return_tensors="pt")
         with self.torch.inference_mode():
-            return self.model(**inputs).logits_per_image[0].tolist()
+            vision = self.model.vision_model(**inputs).pooler_output
+            vector = self.torch.nn.functional.normalize(self.model.visual_projection(vision))
+            return ((vector @ self.text_vectors.T) * self.model.logit_scale.exp())[0].tolist()
 
     def assess(self, image):
         subject = ""
@@ -134,8 +147,9 @@ def classify_scores(scores):
     if gap >= REVIEW_MARGIN:
         return LABELS[shareable][0], ""
     if gap <= -REVIEW_MARGIN:
-        return "", f"Likely {LABELS[other][0]}. Add it manually if you want to share it."
-    return "", REVIEW_REASON
+        label = LABELS[other][0]
+        return label, f"Likely {label}. Add it manually if you want to share it."
+    return LABELS[shareable if gap >= 0 else other][0], REVIEW_REASON
 
 
 @lru_cache(maxsize=1)

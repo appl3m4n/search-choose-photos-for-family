@@ -5,13 +5,14 @@ from tkinter import font
 from PIL import Image, ImageDraw, ImageTk
 
 from photo_grid import PhotoGrid
-from theme import BLUE, INK, LINE, MUTED, PANEL, SOFT, WHITE, Button, clipped, icon, rounded, ui_font
+from theme import BLUE, CATEGORY_ICONS, INK, LINE, MUTED, PANEL, SOFT, WHITE, Button, clipped, icon, rounded, ui_font
 
 
 class SortMenu(tk.Frame):
     """A small keyboard-navigable menu anchored to the date control."""
 
     OPTIONS = {"newest": "Newest first", "oldest": "Oldest first", "scan": "Scan order"}
+    ICONS = {}
 
     def __init__(self, parent, anchor, current, on_select):
         super().__init__(parent, bg=WHITE, padx=5, pady=5, highlightthickness=1,
@@ -23,7 +24,11 @@ class SortMenu(tk.Frame):
             row = tk.Label(self, text=label, bg=WHITE, cursor="hand2", anchor="w", padx=12,
                            pady=8, font=ui_font(14, True), fg=BLUE if order == current else INK)
             row.pack(fill="x")
-            if order == current:
+            if order in self.ICONS:
+                row.symbol = icon(self.ICONS[order], 18, BLUE if order == current else MUTED)
+                row.configure(image=row.symbol, compound="left", text="  " + label,
+                              font=ui_font(14, order == current), pady=6)
+            elif order == current:
                 row.configure(image=self.check, compound="right", text=label + "    ")
             row.bind("<Enter>", lambda e, i=index: self.highlight(i))
             row.bind("<Button-1>", lambda e, i=index: self.close(i))
@@ -52,6 +57,11 @@ class SortMenu(tk.Frame):
         self.anchor.focus_set()
         if index is not None:
             self.on_select(list(self.OPTIONS)[index])
+
+
+class CategoryMenu(SortMenu):
+    ICONS = CATEGORY_ICONS
+    OPTIONS = {name: name for name in CATEGORY_ICONS}
 
 
 def tab_background(width, fill, accent):
@@ -124,8 +134,12 @@ class Library(tk.Frame):
         tabs = tk.Frame(self, bg=WHITE)
         tabs.pack(fill="x", pady=(0, 11))
         tk.Frame(tabs, bg="#c5cfdd").place(rely=1, anchor="sw", relwidth=1, height=1)
+        self.category_button = Button(tabs, "All categories", self.open_categories, icon="grid",
+                                      height=34, pad=10)
+        self.category_button.pack(side="right", padx=(6, 32))
+        tabs.bind("<Configure>", self.size_tabs)
         self.tabs = {}
-        self.tab_face = font.Font(self, font=ui_font(15, True))
+        self.tab_faces = [(px, font.Font(self, font=ui_font(px, True))) for px in (15, 14, 13, 12, 11)]
         self.tab_icons = {}
         for state, (symbol, _, accent) in self.FILTERS.items():
             self.tab_icons[state] = (icon(symbol, 18, MUTED), icon(symbol, 18, accent))
@@ -243,8 +257,40 @@ class Library(tk.Frame):
         self.collapse_search()
         self.grid_view.focus_set()
 
+    def size_tabs(self, event=None):
+        available = self.category_button.master.winfo_width() - 88 - self.category_button.width
+        labels = [tab.itemcget("name", "text") for tab in self.tabs.values()]
+        for px, face in self.tab_faces:
+            total = sum(face.measure(text) for text in labels)
+            if total + 32 * len(labels) <= available:
+                break
+        compact = total + 52 * len(labels) > available
+        for state, tab in self.tabs.items():
+            text = tab.itemcget("name", "text")
+            active = self.gallery.view.get() == state
+            width = face.measure(text) + (32 if compact else 52)
+            key = (width, active, compact, str(face))
+            if getattr(tab, "style_key", None) != key:
+                tab.itemconfigure("name", font=face if active else ui_font(px))
+                tab.configure(width=width)
+                tab.coords("icon", 15 if compact else 23, 20)
+                tab.coords("name", 28 if compact else 39, 20)
+                accent = self.FILTERS[state][2]
+                tab.background = tab_background(width, WHITE if active else "#e5eaf1",
+                                                accent if active else None)
+                tab.itemconfigure("background", image=tab.background)
+                tab.style_key = key
+
     def open_sort(self):
         SortMenu(self, self.sort_button, self.gallery.sort_order, self.set_sort)
+
+    def open_categories(self):
+        CategoryMenu(self, self.category_button, self.gallery.category, self.set_category)
+
+    def set_category(self, category):
+        self.gallery.category = category
+        self.gallery.view.set("All Photos")
+        self.gallery.reset_view()
 
     def set_sort(self, order):
         self.gallery.sort_order = order
@@ -267,9 +313,8 @@ class Library(tk.Frame):
 
     def refresh(self, reset=False):
         app = self.gallery
-        counts = {"All Photos": len(app.photos), "Selected": len(app.selected),
-                  "Needs Review": len(app.review),
-                  "Excluded": len(app.photos)-len(app.selected)-len(app.review)}
+        counts = app.filter_counts
+        self.category_button.configure(text=app.category, icon=CATEGORY_ICONS[app.category])
         self.set_folder()
         if app.search.get():
             self.placeholder.place_forget()
@@ -280,19 +325,11 @@ class Library(tk.Frame):
         for state, tab in self.tabs.items():
             active = app.view.get() == state
             name = {"All Photos": "All photos", "Needs Review": "Needs review"}.get(state, state)
-            _, color, accent = self.FILTERS[state]
+            _, color, _ = self.FILTERS[state]
             text = f"{name} ({counts[state]:,})"
-            fill = WHITE if active else "#e5eaf1"
-            width = self.tab_face.measure(text) + 52
-            key = (width, active)
-            if getattr(tab, "style_key", None) != key:
-                tab.configure(width=width)
-                tab.background = tab_background(width, fill, accent if active else None)
-                tab.itemconfigure("background", image=tab.background)
-                tab.style_key = key
             tab.itemconfigure("icon", image=self.tab_icons[state][active])
-            tab.itemconfigure("name", text=text, fill=color if active else MUTED,
-                              font=self.tab_face if active else ui_font(15))
+            tab.itemconfigure("name", text=text, fill=color if active else MUTED)
+        self.size_tabs()
         if app.demo:
             self.rescan.pack_forget()
             self.exit_demo.pack(side="right", before=self.source, padx=10)

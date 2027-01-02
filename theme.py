@@ -15,6 +15,11 @@ MUTED = "#586781"
 SOFT = "#edf2ff"
 LINE = "#e3e8f1"
 PANEL = "#f3f5f9"
+CATEGORY_ICONS = {
+    "All categories": "grid", "People": "people", "Animals": "paw",
+    "Monuments": "monument", "Scenery": "mountains", "Events": "calendar",
+    "Screenshots": "screen", "Duplicates": "layers", "Other": "dots",
+}
 CARD_COLORS = {
     "Selected": ("#076a45", "#e0f7ec"),
     "Needs Review": ("#934f09", "#fff1d8"),
@@ -126,6 +131,32 @@ def glyph(name, size, color):
         line((3, 9), (15, 9))
         draw.arc((9*k, 8*k, 22*k, 21*k), -90, 90, fill=color, width=stroke)
         line((15, 20), (10, 20))
+    elif name == "paw":
+        for x, y in ((4, 10), (9, 5), (15, 5), (20, 10)):
+            box(x-2, y-2.6, 4, 5.2, 2, color)
+        draw.polygon([(x*k, y*k) for x, y in ((5, 18), (10, 11), (14, 11), (19, 18),
+                                               (17, 21), (12, 19), (7, 21))], fill=color)
+        for x in (8, 16):
+            box(x-3, 15, 6, 6, 3, color)
+    elif name == "monument":
+        line((2, 8), (12, 3), (22, 8), (2, 8))
+        for x in (5, 12, 19):
+            line((x, 11), (x, 17))
+        line((2, 20), (22, 20))
+    elif name == "mountains":
+        line((2, 20), (9, 7), (16, 20), (2, 20))
+        line((13, 14), (17, 10), (22, 20), (16, 20))
+        box(14, 2, 6, 6, 3)
+    elif name == "screen":
+        box(2, 3, 20, 15, 3)
+        line((12, 18), (12, 21))
+        line((8, 21), (16, 21))
+    elif name == "layers":
+        box(7, 2, 15, 15, 3)
+        line((4, 7), (2, 9), (2, 20), (4, 22), (15, 22), (17, 20))
+    elif name == "dots":
+        for x in (5, 12, 19):
+            box(x-2, 10, 4, 4, 2, color)
     elif name == "people":
         box(5, 3, 9, 9, 4.5)
         draw.arc((1*k, 14*k, 18*k, 27*k), 180, 360, fill=color, width=stroke)

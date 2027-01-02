@@ -153,6 +153,8 @@ class PhotoGrid(tk.Canvas):
         if not self.tiles:
             if self.gallery.search.get().strip():
                 message = "No matches. Try another filename or subject."
+            elif self.gallery.category != "All categories":
+                message = "No matches in this category. Try All categories or another tab."
             else:
                 message = {"Selected": "Select photos in All photos to see them here.",
                            "Needs Review": "You’re all caught up. No photos left to review.",

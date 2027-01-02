@@ -1,5 +1,6 @@
 """Run with python -m unittest test_gallery on a desktop with Tk available."""
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -9,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
-from app import Gallery, Photo, analyze
+from app import Gallery, Photo, analyze, suggest
 from controls import Filmstrip, scan_settings
 from folder_picker import choose_folder
 from library import SortMenu
@@ -162,6 +163,80 @@ class GalleryTests(unittest.TestCase):
         next(b for b in buttons if b.icon == "close").invoke()
         self.app.undo()
         self.assertEqual(original, self.app.selected)
+
+    def test_preview_comparison_and_selection(self):
+        self.samples()
+        a, b = self.app.photos[:2]
+        b.subject = "animals"
+        a.group = b.group = a.path
+        dialog = show_preview(self.app, a)
+        self.window.update()
+        controls = [w for w in children(dialog) if isinstance(w, Button)]
+        compare = next(w for w in controls if w.text == "Compare 2 shots")
+        compare.invoke()
+        self.window.update()
+        labels = [w for w in children(dialog) if isinstance(w, tk.Label)]
+        heading = next(w for w in labels if w["text"] == "Scan details")
+        badge = next(w for w in labels if w["text"].strip() == "Scenery")
+        self.assertGreater(badge.winfo_y(), heading.winfo_y())
+        first_icon = badge["image"]
+        self.assertTrue(first_icon)
+        shots = [w for w in labels if w["text"].startswith(("Preferred  ·", "Alternative  ·"))]
+        self.assertEqual(len(shots), 2)
+        self.assertTrue(all(w.winfo_viewable() for w in shots))
+        shots[1].event_generate("<Button-1>", x=40, y=12)
+        self.wait_for(lambda: any("px" in w["text"] for w in labels))
+        self.assertTrue(any(w["text"] == b.path.name for w in labels))
+        self.assertEqual(badge["text"].strip(), "Animals")
+        self.assertNotEqual(badge["image"], first_icon)
+        next(w for w in controls if w.text == "Select photo").invoke()
+        self.assertEqual(self.app.photo_state(b), "Selected")
+        self.assertEqual(self.app.photo_state(a), "Needs Review")
+        compare.invoke()
+        self.window.update()
+        self.assertFalse(shots[1].winfo_ismapped())
+        dialog.dismiss()
+
+    def test_category_menu_and_duplicate_order(self):
+        self.samples()
+        self.library.category_button.invoke()
+        self.window.update()
+        menu = self.window.grab_current()
+        self.assertTrue(all(row["image"] for row in menu.rows))
+        menu.rows[list(menu.OPTIONS).index("Animals")].event_generate("<Button-1>")
+        self.window.update()
+        self.assertEqual([p.path.stem for p in self.app.visible], ["Buddy"])
+        self.assertEqual(self.app.filter_counts["Selected"], 1)
+        first, best = self.app.photos[:2]
+        first.group = best.group = best.path
+        self.library.set_category("Duplicates")
+        self.assertEqual(self.app.visible, [best, first])
+        self.library.switch("Excluded")
+        self.assertEqual(self.app.visible, [best])
+
+    def test_duplicate_quality_and_safety(self):
+        detector = SimpleNamespace(detect=lambda data: [])
+        model = SimpleNamespace(assess=lambda image: ("animals", ""))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dog = samples()[3]
+            dog.save(root / "best.png")
+            dog.save(root / "copy.png")
+            dog.filter(ImageFilter.GaussianBlur(2)).save(root / "blur.png")
+            dog.save(root / "Screenshot.png")
+            dog.resize((200, 400)).save(root / "portrait.png")
+            photos = {p.stem: analyze(p, root, detector, model) for p in root.iterdir()}
+            unsafe = analyze(root / "best.png", root, None, model)
+            self.assertTrue(unsafe.needs_review)
+            self.assertEqual(unsafe.category, "Animals")
+            suggest(list(photos.values()), 10, threading.Event())
+            self.assertEqual(photos["Screenshot"].category, "Screenshots")
+            self.assertEqual(photos["portrait"].category, "Animals")
+            self.assertTrue(photos["portrait"].suggested)
+            self.assertTrue(photos["best"].suggested)
+            for name in ("blur", "copy", "Screenshot"):
+                self.assertEqual(photos[name].group, photos["best"].path)
+                self.assertFalse(photos[name].suggested)
 
     def test_scan_filmstrip(self):
         previews = deque(maxlen=4)

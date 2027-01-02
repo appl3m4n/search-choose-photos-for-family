@@ -55,6 +55,28 @@ def _frost(window):
     return Image.blend(base, Image.new("RGB", base.size, INK), .16)
 
 
+@lru_cache(maxsize=8)
+def _corners(radius):
+    """Antialias just the curved edges, even when resizing a large preview."""
+    diameter = 2 * radius * 8
+    mask = Image.new("L", (diameter, diameter))
+    ImageDraw.Draw(mask).ellipse((0, 0, diameter - 1, diameter - 1), fill=255)
+    corner = mask.resize((2 * radius, 2 * radius), Image.Resampling.BOX).crop((0, 0, radius, radius))
+    return (corner, corner.transpose(Image.Transpose.FLIP_LEFT_RIGHT),
+            corner.transpose(Image.Transpose.FLIP_TOP_BOTTOM), corner.transpose(Image.Transpose.ROTATE_180))
+
+
+def _panel_layer(frame, bounds, radius, color):
+    left, top, right, bottom = bounds
+    radius = min(radius, (right - left) // 2, (bottom - top) // 2)
+    frame.paste(color, (left + radius, top, right - radius, bottom))
+    frame.paste(color, (left, top + radius, right, bottom - radius))
+    origins = ((left, top), (right - radius, top), (left, bottom - radius),
+               (right - radius, bottom - radius))
+    for (x, y), mask in zip(origins, _corners(radius)):
+        frame.paste(color, (x, y, x + radius, y + radius), mask)
+
+
 class Overlay(tk.Frame):
     """A centered panel with local keyboard navigation and a dismissible scrim."""
 
@@ -133,10 +155,9 @@ class Overlay(tk.Frame):
         frame = self.frost.copy()
         frame.paste(INK, (0, 0, *frame.size), shadow.filter(ImageFilter.GaussianBlur(4)))
         frame = frame.resize((w, h), Image.Resampling.BILINEAR)
-        draw = ImageDraw.Draw(frame)
-        draw.rounded_rectangle((x-9, y-20, x+width+8, y+height+19), 27,
-                               fill="#eef3fc", outline=WHITE, width=2)
-        draw.rounded_rectangle((x-5, y-16, x+width+4, y+height+15), 23, fill=WHITE)
+        for inset, color in ((0, WHITE), (2, "#eef3fc"), (4, WHITE)):
+            dx, dy = 9 - inset, 20 - inset
+            _panel_layer(frame, (x-dx, y-dy, x+width+dx, y+height+dy), 27-inset, color)
         self.backdrop.image = ImageTk.PhotoImage(frame, master=self)
         self.backdrop.configure(image=self.backdrop.image)
 
