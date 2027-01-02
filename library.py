@@ -2,10 +2,10 @@
 import tkinter as tk
 from tkinter import font
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from photo_grid import PhotoGrid
-from theme import BLUE, CARD_COLORS, INK, LINE, MUTED, PANEL, SOFT, WHITE, Button, clipped, icon, rounded, ui_font
+from theme import BLUE, INK, LINE, MUTED, PANEL, SOFT, WHITE, Button, clipped, icon, rounded, ui_font
 
 
 class SortMenu(tk.Frame):
@@ -54,7 +54,29 @@ class SortMenu(tk.Frame):
             self.on_select(list(self.OPTIONS)[index])
 
 
+def tab_background(width, fill, accent):
+    # Draw oversized rounded rectangles so only the top corners curve.
+    w, h = width * 3, 38 * 3
+    image = Image.new("RGB", (w, h), WHITE)
+    draw = ImageDraw.Draw(image)
+    border = "#c5cfdd"
+    draw.rounded_rectangle((0, 0, w-1, h+30), 24, fill=fill, outline=border, width=3)
+    if accent:
+        draw.rounded_rectangle((3, 0, w-4, 48), 22, fill=accent)
+        draw.rounded_rectangle((3, 9, w-4, 60), 16, fill=fill)
+    else:
+        draw.rectangle((0, h-3, w-1, h-1), fill=border)
+    return ImageTk.PhotoImage(image.resize((width, 38), Image.Resampling.LANCZOS))
+
+
 class Library(tk.Frame):
+    FILTERS = {
+        "All Photos": ("grid", BLUE, BLUE),
+        "Selected": ("check", "#00764b", "#00764b"),
+        "Needs Review": ("clock", "#856300", "#efbd00"),
+        "Excluded": ("close", "#c52b34", "#c52b34"),
+    }
+
     def __init__(self, parent, gallery):
         super().__init__(parent, bg=WHITE)
         self.gallery = gallery
@@ -62,6 +84,8 @@ class Library(tk.Frame):
         header.pack(fill="x", padx=32, pady=(10, 4))
         self.density = Button(header, "", self.change_size, height=38, icon="compact")
         self.density.pack(side="right")
+        self.sort_button = Button(header, "Sort by date", self.open_sort, icon="calendar", height=38)
+        self.sort_button.pack(side="right", padx=(0, 10))
         # Expand into the space between the brand and the folder actions.
         self.search_area = tk.Frame(gallery.header, bg=WHITE)
         self.search_button = Button(self.search_area, "", gallery.focus_search, icon="search")
@@ -98,18 +122,24 @@ class Library(tk.Frame):
         self.source.bind("<Configure>", self.set_folder)
 
         tabs = tk.Frame(self, bg=WHITE)
-        tabs.pack(fill="x", padx=32, pady=(0, 11))
-        self.sort_button = Button(tabs, "Sort by date", self.open_sort, icon="calendar", height=34)
-        self.sort_button.pack(side="right")
+        tabs.pack(fill="x", pady=(0, 11))
+        tk.Frame(tabs, bg="#c5cfdd").place(rely=1, anchor="sw", relwidth=1, height=1)
         self.tabs = {}
-        for state in ("All Photos", *CARD_COLORS):
-            name = tk.Label(tabs, padx=1, pady=7, bg=WHITE, cursor="hand2", font=ui_font(15, True),
-                            takefocus=True, highlightthickness=1, highlightbackground=WHITE, highlightcolor=BLUE)
-            name.pack(side="left", padx=(0, 19))
+        self.tab_face = font.Font(self, font=ui_font(15, True))
+        self.tab_icons = {}
+        for state, (symbol, _, accent) in self.FILTERS.items():
+            self.tab_icons[state] = (icon(symbol, 18, MUTED), icon(symbol, 18, accent))
+            tab = tk.Canvas(tabs, width=1, height=38, bg=WHITE, bd=0, highlightthickness=0,
+                            cursor="hand2", takefocus=True)
+            tab.pack(side="left", padx=(32 if not self.tabs else 6, 0), pady=(5, 0))
+            tab.create_image(0, 0, anchor="nw", tags="background")
+            tab.create_image(23, 20, tags="icon")
+            tab.create_text(39, 20, anchor="w", tags="name")
+            tab.bind("<FocusIn>", lambda e: e.widget.itemconfigure("name", underline=0))
+            tab.bind("<FocusOut>", lambda e: e.widget.itemconfigure("name", underline=-1))
             for event in ("<Button-1>", "<space>", "<Return>"):
-                name.bind(event, lambda e, s=state: self.switch(s))
-            self.tabs[state] = name
-        self.underline = tk.Frame(tabs, height=3, bg=BLUE)
+                tab.bind(event, lambda e, s=state: self.switch(s))
+            self.tabs[state] = tab
         self.rescan = Button(header, "Rescan", gallery.rescan, icon="rescan", kind="ghost", height=40)
         self.exit_demo = Button(header, "Exit sample", gallery.leave_samples, icon="back", kind="ghost", height=40)
 
@@ -250,9 +280,19 @@ class Library(tk.Frame):
         for state, tab in self.tabs.items():
             active = app.view.get() == state
             name = {"All Photos": "All photos", "Needs Review": "Needs review"}.get(state, state)
-            tab.configure(text=f"{name}   {counts[state]:,}", fg=INK if active else MUTED)
-            if active:
-                self.underline.place(in_=tab, x=1, rely=1, width=32, anchor="sw")
+            _, color, accent = self.FILTERS[state]
+            text = f"{name} ({counts[state]:,})"
+            fill = WHITE if active else "#e5eaf1"
+            width = self.tab_face.measure(text) + 52
+            key = (width, active)
+            if getattr(tab, "style_key", None) != key:
+                tab.configure(width=width)
+                tab.background = tab_background(width, fill, accent if active else None)
+                tab.itemconfigure("background", image=tab.background)
+                tab.style_key = key
+            tab.itemconfigure("icon", image=self.tab_icons[state][active])
+            tab.itemconfigure("name", text=text, fill=color if active else MUTED,
+                              font=self.tab_face if active else ui_font(15))
         if app.demo:
             self.rescan.pack_forget()
             self.exit_demo.pack(side="right", before=self.source, padx=10)

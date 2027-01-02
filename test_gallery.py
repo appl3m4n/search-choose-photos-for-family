@@ -3,13 +3,16 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app import Gallery, Photo
-from controls import scan_settings
+from PIL import Image
+
+from app import Gallery, Photo, analyze
+from controls import Filmstrip, scan_settings
 from folder_picker import choose_folder
 from library import SortMenu
 from overlay import Overlay
@@ -88,6 +91,20 @@ class GalleryTests(unittest.TestCase):
         self.assertFalse(self.app.selected)
         self.assertFalse(self.app.visible)
 
+    def test_tab_names_stay_visible_after_clicks(self):
+        self.samples()
+        for state, target in self.library.tabs.items():
+            target.event_generate("<Button-1>", x=45, y=20)
+            self.window.update()
+            self.assertEqual(self.app.view.get(), state)
+            for name, tab in self.library.tabs.items():
+                self.assertTrue(tab.winfo_viewable())
+                self.assertEqual(tab.itemcget("name", "text").split(" (")[0], name.capitalize())
+                self.assertIn(tab.find_withtag("name")[0], tab.find_above("icon"))
+                x, y, right, bottom = tab.bbox("name")
+                self.assertTrue(0 <= x < right <= tab.winfo_width())
+                self.assertTrue(0 <= y < bottom <= tab.winfo_height())
+
     def test_filters_selection_and_undo(self):
         self.samples()
         self.library.switch("Needs Review")
@@ -145,6 +162,66 @@ class GalleryTests(unittest.TestCase):
         next(b for b in buttons if b.icon == "close").invoke()
         self.app.undo()
         self.assertEqual(original, self.app.selected)
+
+    def test_scan_filmstrip(self):
+        previews = deque(maxlen=4)
+        strip = Filmstrip(self.window, previews)
+        self.assertFalse(strip.advance(0))
+        self.assertFalse(strip.find_all())
+        detector = SimpleNamespace(detect=lambda data: [])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "portrait.jpg"
+            Image.new("RGB", (160, 240), "blue").save(path)
+            for frame in range(6):
+                analyze(path, root, detector, None, previews)
+                self.assertEqual(previews[0][0], path.name)
+                self.assertEqual(previews[0][1].size, (102, 74))
+                strip.advance(frame)
+                strip.advance(frame + .16)
+                center = [222, 166, 110, 54, 54, 54][frame]
+                if frame:
+                    self.assertLess(strip.coords("highlight")[0], center)
+                strip.advance(frame + .4)
+                self.assertEqual(strip.coords("highlight"), [center, 41])
+            self.assertEqual(len(strip.cards), 4)
+            self.assertEqual([strip.coords(item)[0] for item, _ in strip.cards],
+                             [54, 166, 278, 390])
+            detector.detect = lambda data: [{"class": "BUTTOCKS_EXPOSED", "score": .9}]
+            analyze(path, root, detector, None, previews)
+            self.assertFalse(previews)
+
+    def test_scan_reveals_strip_only_with_photos(self):
+        def wait_for_cancel(cancel, events, *, previews):
+            cancel.wait(5)
+            return [], None
+
+        self.app.start_job("scan", "Finding photos…", wait_for_cancel, self.app.cancel)
+        try:
+            panel = self.app.progress
+            self.window.update()
+            self.assertFalse(panel.strip.winfo_ismapped())
+            self.assertEqual(panel.dialog.winfo_height(), 242)
+            panel.update("Loading the local photo subject checker…")
+            start = panel.last_arc[0]
+            self.wait_for(lambda: panel.last_arc[0] != start)
+            panel.update("Scanning 1 of 3 — beach.jpg")
+            self.wait_for(lambda: panel.last_arc[1] != 100)
+            self.assertGreater(panel.last_arc[1], 0)
+            start = panel.last_arc[0]
+            self.wait_for(lambda: panel.last_arc[0] != start)
+            self.app.previews.append(("beach.jpg", Image.new("RGB", (102, 74), "blue")))
+            self.wait_for(lambda: panel.strip.winfo_ismapped())
+            panel.update("Scanning 2 of 3 — mountain.jpg")
+            self.assertEqual(panel.detail["text"], "beach.jpg")
+            self.assertGreater(panel.detail.winfo_y(), panel.strip.winfo_y() + 82)
+            panel.update("Comparing similar photos…")
+            self.assertEqual(panel.detail["text"], "Comparing similar photos…")
+            self.assertEqual(panel.dialog.winfo_height(), 344)
+            self.assertTrue(panel.button.winfo_ismapped())
+        finally:
+            self.app.cancel_scan()
+            self.wait_for(lambda: self.app.job is None)
 
     def test_scan_cancel_and_export(self):
         self.samples()

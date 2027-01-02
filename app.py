@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import multiprocessing
 import os
 import queue
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -71,7 +73,7 @@ def image_paths(root: Path, recursive: bool, cancel: threading.Event):
             return
 
 
-def analyze(path: Path, root: Path, detector, relevance) -> Photo:
+def analyze(path: Path, root: Path, detector, relevance, previews=None) -> Photo:
     photo = Photo(path)
     try:
         with Image.open(path) as source:
@@ -136,6 +138,12 @@ def analyze(path: Path, root: Path, detector, relevance) -> Photo:
     except Exception:
         photo.reason = "Needs manual review. The nudity check failed for this file."
         photo.needs_review = True
+
+    if previews is not None and not photo.reason:
+        # Publish only checked images, before the slower subject analysis.
+        thumb = ImageOps.fit(image, (102, 74), method=Image.Resampling.LANCZOS)
+        thumb.info.clear()
+        previews.append((path.name, thumb))
 
     if not photo.reason:
         if relevance is None:
@@ -202,7 +210,62 @@ def suggest(photos: list[Photo], limit: int, cancel: threading.Event) -> None:
             photo.reason = "Outside the shortlist limit. You can still add it."
 
 
-def scan(root, recursive, limit, cancel, events):
+class ScanOutput:
+    def __init__(self, pipe):
+        self.pipe = pipe
+
+    def put(self, message):
+        self.pipe.send(("status", message))
+
+    def append(self, preview):
+        self.pipe.send(("preview", preview))
+
+
+def _scan_worker(pipe, root, recursive, limit):
+    with pipe:
+        output = ScanOutput(pipe)
+        try:
+            result = scan(root, recursive, limit, threading.Event(), output, previews=output)
+            pipe.send(("result", result))
+        except Exception as error:
+            pipe.send(("error", str(error)))
+
+
+def run_scan(root, recursive, limit, cancel, events, *, previews):
+    # Native model initialization can hold Python's interpreter lock for seconds.
+    # Keep it outside Tk's process and relay updates on the existing job thread.
+    context = multiprocessing.get_context("spawn")
+    reader, writer = context.Pipe(duplex=False)
+    with reader, writer:
+        worker = context.Process(target=_scan_worker, args=(writer, root, recursive, limit))
+        worker.start()
+        writer.close()
+        try:
+            while not cancel.is_set():
+                if not reader.poll(.05):
+                    if not worker.is_alive() and not reader.poll():
+                        raise RuntimeError("The photo scanner stopped unexpectedly.")
+                    continue
+                kind, value = reader.recv()
+                if kind == "status":
+                    events.put(value)
+                elif kind == "preview":
+                    previews.append(value)
+                elif kind == "result":
+                    return value
+                else:
+                    raise RuntimeError(value)
+            return [], None
+        except EOFError as error:
+            raise RuntimeError("The photo scanner stopped unexpectedly.") from error
+        finally:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join()
+            worker.close()
+
+
+def scan(root, recursive, limit, cancel, events, *, previews=None):
     files = sorted(image_paths(root, recursive, cancel))
     if cancel.is_set() or not files:
         return [], None
@@ -233,7 +296,7 @@ def scan(root, recursive, limit, cancel, events):
         if cancel.is_set():
             return [], None
         events.put(f"Scanning {number:,} of {len(files):,} — {path.name}")
-        photos.append(analyze(path, root, detector, relevance))
+        photos.append(analyze(path, root, detector, relevance, previews))
 
     events.put("Comparing similar photos and ranking the shortlist…")
     suggest(photos, limit, cancel)
@@ -487,7 +550,7 @@ class Gallery:
 
         def begin():
             self.scanning = source
-            self.start_job("scan", "Finding photos…", scan, source, self.recursive.get(),
+            self.start_job("scan", "Finding photos…", run_scan, source, self.recursive.get(),
                            int(self.limit.get()), self.cancel)
 
         if self.history:
@@ -501,7 +564,10 @@ class Gallery:
         self.cancel.clear()
         self.events = queue.SimpleQueue()
         self.job_kind = kind
-        self.job = self.executor.submit(work, *args, self.events)
+        # A bounded buffer lets fast scans skip frames without queuing an album.
+        self.previews = deque(maxlen=4) if kind == "scan" else None
+        options = {"previews": self.previews} if kind == "scan" else {}
+        self.job = self.executor.submit(work, *args, self.events, **options)
         self.status.set(message)
         self.progress = Progress(self)
 
@@ -563,6 +629,7 @@ class Gallery:
             job, self.job = self.job, None
             self.progress.close()
             self.progress = None
+            self.previews = None
             cancelled = self.cancel.is_set()
             self.cancel.clear()
             try:
@@ -671,6 +738,7 @@ class Gallery:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     window = tk.Tk()
     Gallery(window)
     window.mainloop()

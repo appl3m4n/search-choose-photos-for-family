@@ -49,7 +49,18 @@ class PhotoGrid(tk.Canvas):
         self.ring_size = None
         self.height = 1
         self.scroll_range = None
-        self.bar = ttk.Scrollbar(parent, orient="vertical", command=self.yview)
+        # Native Windows tracks ignore troughcolor. Replace only the track.
+        style = ttk.Style(parent)
+        track = "Gallery.Vertical.Scrollbar.trough"
+        if track not in style.element_names():
+            image = tk.PhotoImage(master=parent, width=1, height=1)
+            image.put(WHITE, to=(0, 0, 1, 1))
+            parent.winfo_toplevel().gallery_track = image
+            style.element_create(track, "image", image, border=0, sticky="nswe")
+            _, options = style.layout("Vertical.TScrollbar")[0]
+            style.layout("Gallery.Vertical.TScrollbar", [(track, options)])
+        self.bar = ttk.Scrollbar(parent, orient="vertical", command=self.yview,
+                                 style="Gallery.Vertical.TScrollbar")
         self.configure(yscrollcommand=self.on_scroll)
         self.pack(fill="both", expand=True, padx=32)
         self.bind("<Configure>", self.resize)

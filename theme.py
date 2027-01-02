@@ -136,6 +136,9 @@ def glyph(name, size, color):
         line((15.5, 15.5), (21, 21))
     elif name == "chevron":
         line((9, 5), (16, 12), (9, 19))
+    elif name == "clock":
+        box(1.5, 1.5, 21, 21, 10.5)
+        line((12, 6), (12, 12), (16, 14))
     elif name == "calendar":
         box(2, 4, 20, 18, 3)
         line((3, 10), (21, 10))
